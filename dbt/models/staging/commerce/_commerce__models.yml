@@ -1,0 +1,87 @@
+version: 2
+
+models:
+  - name: stg_commerce__orders
+    description: |
+      Staging des orders e-commerce. 1 row = 1 ligne de commande.
+      Note : si une order a plusieurs items, c'est plusieurs rows ici (à confirmer
+      en regardant la donnée).
+
+    columns:
+      - name: order_id
+        description: Identifiant unique de l'order
+        data_tests:
+          - not_null:
+              config: {severity: error}
+          - unique:
+              config: {severity: warn}
+
+      - name: customer_id
+        description: FK vers stg_user__users.user_id
+        data_tests:
+          - not_null:
+              config: {severity: error}
+          - relationships:
+              to: ref('stg_user__users')
+              field: user_id
+              config: {severity: warn}
+
+      - name: company_id
+        description: FK vers stg_company__companies.company_id (NULL pour B2C)
+        data_tests:
+          - relationships:
+              to: ref('stg_company__companies')
+              field: company_id
+              config: {severity: warn}
+              where: "company_id IS NOT NULL"
+
+      - name: product_name
+      - name: product_category
+      - name: product_sku
+      - name: quantity
+        data_tests:
+          - dbt_expectations.expect_column_values_to_be_between:
+              min_value: 1
+              max_value: 10000
+              config: {severity: warn}
+
+      - name: unit_price_cents
+        description: Prix unitaire en cents
+        data_tests:
+          - not_null:
+              config: {severity: error}
+          - dbt_expectations.expect_column_values_to_be_between:
+              min_value: 0
+              max_value: 100000000  # 1M USD ceiling
+              config: {severity: warn}
+
+      - name: total_amount_cents
+        description: Montant total de la ligne en cents
+
+      - name: currency_code
+        description: Code devise ISO 4217 (USD, EUR, CAD...)
+        data_tests:
+          - accepted_values:
+              values: ['USD', 'EUR', 'CAD', 'GBP', 'JPY', 'CHF']
+              config: {severity: warn}
+
+      - name: order_status
+        description: État actuel de l'order
+        data_tests:
+          - accepted_values:
+              values: ['pending', 'confirmed', 'shipped', 'delivered', 'cancelled', 'refunded']
+              config: {severity: warn}
+
+      - name: ordered_at
+        description: Timestamp de création de l'order
+        data_tests:
+          - not_null
+      - name: shipped_at
+        description: Timestamp d'expédition (NULL si pas encore shipped)
+      - name: delivered_at
+        description: Timestamp de livraison (NULL si pas encore delivered)
+
+      - name: ingested_at
+        description: Timestamp d'ingestion
+        data_tests:
+          - not_null

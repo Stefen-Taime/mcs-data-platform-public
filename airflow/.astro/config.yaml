@@ -1,0 +1,12 @@
+# =============================================================================
+# Astro Project Configuration
+# =============================================================================
+# Lu par la CLI `astro` pour identifier le projet.
+# https://www.astronomer.io/docs/astro/cli/configure-cli
+# =============================================================================
+
+project:
+  name: mcs-data-platform-airflow
+
+# Version de l'Astro CLI requise minimum (best practice : pin)
+astro_runtime_version: 13.0.0

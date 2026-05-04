@@ -1,0 +1,85 @@
+version: 2
+
+models:
+  - name: stg_stripe__payments
+    description: |
+      Staging des paiements Stripe.
+      Showcase : usage de la macro cents_to_dollars pour convertir les amounts.
+
+    columns:
+      - name: payment_id
+        description: Stripe charge ID
+        data_tests:
+          - not_null:
+              config: {severity: error}
+          - unique:
+              config: {severity: warn}
+
+      - name: order_id
+        description: FK vers stg_commerce__orders.order_id
+        data_tests:
+          - not_null:
+              config: {severity: error}
+          - relationships:
+              to: ref('stg_commerce__orders')
+              field: order_id
+              config: {severity: warn}
+
+      - name: amount_cents
+        description: Montant en cents (Stripe canonical format)
+        data_tests:
+          - not_null
+          - dbt_expectations.expect_column_values_to_be_between:
+              min_value: 0
+              config: {severity: error}
+
+      - name: amount_dollars
+        description: Montant converti en dollars (NUMBER(38, 2))
+
+      - name: currency_code
+        description: Code devise ISO 4217
+        data_tests:
+          - accepted_values:
+              values: ['USD', 'EUR', 'CAD', 'GBP', 'JPY', 'CHF']
+              config: {severity: warn}
+
+      - name: fee_cents
+        description: Frais Stripe en cents
+      - name: fee_dollars
+        description: Frais Stripe en dollars
+      - name: net_amount_cents
+        description: Montant net (amount - fee) en cents
+      - name: net_amount_dollars
+        description: Montant net en dollars
+
+      - name: payment_status
+        description: Statut du paiement
+        data_tests:
+          - accepted_values:
+              values: ['succeeded', 'pending', 'failed', 'refunded', 'partially_refunded']
+              config: {severity: warn}
+
+      - name: payment_method
+        description: "Méthode : card, ach, sepa, etc."
+
+      - name: card_brand
+        description: Marque de la carte (visa, mastercard, amex...)
+      - name: card_last4
+        description: 4 derniers chiffres de la carte (PII — accès restreint)
+        meta:
+          contains_pii: true
+
+      - name: paid_at
+        description: Timestamp du paiement réussi
+      - name: refunded_at
+        description: Timestamp du remboursement (NULL si pas remboursé)
+
+      - name: is_refunded
+        description: Flag boolean
+      - name: refund_amount_cents
+        description: Montant remboursé en cents
+
+      - name: ingested_at
+        description: Timestamp d'ingestion
+        data_tests:
+          - not_null

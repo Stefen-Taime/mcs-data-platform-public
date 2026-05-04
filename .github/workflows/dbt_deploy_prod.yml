@@ -1,0 +1,182 @@
+# =============================================================================
+# Workflow : Deploy dbt to PROD + sync manifest
+# =============================================================================
+# Triggered : merge sur la branch `main`
+#
+# CRITIQUE : Ce workflow upload le manifest.json après chaque deploy réussi.
+# C'est ce manifest qui est consommé par dbt_ci.yml pour le Slim CI.
+# Sans cette étape, le Slim CI ne fonctionne plus.
+#
+# Stratégie :
+# 1. Snapshots (SCD2)
+# 2. dbt build production (full run + tests)
+# 3. Source freshness (alerte si sources stale)
+# 4. Upload manifest.json + catalog.json + run_results.json à S3 prod/
+# 5. Generate docs site (publié sur S3 dans phase 8)
+# =============================================================================
+
+name: Deploy dbt to PROD
+
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - 'dbt/**'
+      - '.github/workflows/dbt_deploy_prod.yml'
+
+  workflow_dispatch:
+
+permissions:
+  id-token: write
+  contents: read
+
+concurrency:
+  group: dbt-deploy-prod
+  cancel-in-progress: false  # NEVER cancel a prod deploy
+
+env:
+  AWS_REGION: us-east-1
+  PYTHON_VERSION: '3.11'
+  DBT_PROFILES_DIR: ${{ github.workspace }}/dbt
+  DBT_PROJECT_DIR: ${{ github.workspace }}/dbt
+
+jobs:
+  deploy-prod:
+    name: Deploy to PROD
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    environment: production  # Activer les Required Reviewers dans GitHub Settings
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+          cache: 'pip'
+          cache-dependency-path: dbt/requirements.txt
+
+      - name: Install dbt
+        working-directory: ./dbt
+        run: |
+          pip install --upgrade pip
+          pip install -r requirements.txt
+
+      - name: Configure AWS via OIDC
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ secrets.AWS_GITHUB_ACTIONS_ROLE_ARN }}
+          aws-region: ${{ env.AWS_REGION }}
+          role-session-name: dbt-deploy-prod
+
+      - name: Setup Snowflake RSA key
+        run: |
+          mkdir -p ~/.snowflake
+          echo "${{ secrets.SNOWFLAKE_PRIVATE_KEY }}" > ~/.snowflake/dbt_svc_key.p8
+          chmod 600 ~/.snowflake/dbt_svc_key.p8
+          echo "DBT_SNOWFLAKE_PRIVATE_KEY_PATH=$HOME/.snowflake/dbt_svc_key.p8" >> $GITHUB_ENV
+
+      - name: Prepare dbt profile
+        run: bash scripts/prepare_ci_dbt_profile.sh
+
+      - name: dbt deps
+        working-directory: ./dbt
+        env:
+          SNOWFLAKE_ACCOUNT: ${{ secrets.SNOWFLAKE_ACCOUNT }}
+          SNOWFLAKE_USER: ${{ secrets.SNOWFLAKE_USER }}
+        run: dbt deps --target prod
+
+      # Premier deploy : amorce les tables RAW attendues si Airflow n'a pas encore ingest.
+      - name: Bootstrap RAW sources
+        working-directory: ./dbt
+        env:
+          SNOWFLAKE_ACCOUNT: ${{ secrets.SNOWFLAKE_ACCOUNT }}
+          SNOWFLAKE_USER: ${{ secrets.SNOWFLAKE_USER }}
+        run: dbt run-operation bootstrap_raw_sources --target prod
+
+      # Staging d'abord : les snapshots lisent les vues STG via ref().
+      - name: dbt build staging
+        working-directory: ./dbt
+        env:
+          SNOWFLAKE_ACCOUNT: ${{ secrets.SNOWFLAKE_ACCOUNT }}
+          SNOWFLAKE_USER: ${{ secrets.SNOWFLAKE_USER }}
+        run: dbt build --select tag:staging --target prod --fail-fast
+
+      # Snapshots ensuite (capture SCD2 avant les marts)
+      - name: dbt snapshot
+        working-directory: ./dbt
+        env:
+          SNOWFLAKE_ACCOUNT: ${{ secrets.SNOWFLAKE_ACCOUNT }}
+          SNOWFLAKE_USER: ${{ secrets.SNOWFLAKE_USER }}
+        run: dbt snapshot --target prod
+
+      # Build complet hors staging/snapshots (deja traites au-dessus)
+      - name: dbt build
+        working-directory: ./dbt
+        env:
+          SNOWFLAKE_ACCOUNT: ${{ secrets.SNOWFLAKE_ACCOUNT }}
+          SNOWFLAKE_USER: ${{ secrets.SNOWFLAKE_USER }}
+        run: dbt build --exclude tag:staging resource_type:snapshot --target prod --fail-fast
+
+      # Source freshness
+      - name: dbt source freshness
+        working-directory: ./dbt
+        env:
+          SNOWFLAKE_ACCOUNT: ${{ secrets.SNOWFLAKE_ACCOUNT }}
+          SNOWFLAKE_USER: ${{ secrets.SNOWFLAKE_USER }}
+        run: dbt source freshness --target prod
+        continue-on-error: true
+
+      # Generate documentation
+      - name: dbt docs generate
+        working-directory: ./dbt
+        env:
+          SNOWFLAKE_ACCOUNT: ${{ secrets.SNOWFLAKE_ACCOUNT }}
+          SNOWFLAKE_USER: ${{ secrets.SNOWFLAKE_USER }}
+        run: dbt docs generate --target prod
+
+      # ⭐ CRITIQUE : Upload manifest pour le Slim CI
+      - name: Sync manifest.json to S3 (CRITICAL for Slim CI)
+        working-directory: ./dbt
+        run: |
+          # On upload tous les artifacts utiles pour CI + future slim ops
+          aws s3 cp target/manifest.json \
+            s3://${{ secrets.DBT_ARTIFACTS_BUCKET }}/prod/manifest.json
+          aws s3 cp target/catalog.json \
+            s3://${{ secrets.DBT_ARTIFACTS_BUCKET }}/prod/catalog.json
+          aws s3 cp target/run_results.json \
+            s3://${{ secrets.DBT_ARTIFACTS_BUCKET }}/prod/run_results.json
+
+          # Backup avec timestamp pour audit
+          TIMESTAMP=$(date -u +"%Y%m%dT%H%M%SZ")
+          aws s3 cp target/manifest.json \
+            s3://${{ secrets.DBT_ARTIFACTS_BUCKET }}/prod/history/manifest_${TIMESTAMP}.json
+
+          echo "✅ Manifest uploaded. Slim CI will use this on the next PR."
+
+      # Upload docs site (sera servi en Phase 8)
+      - name: Upload dbt docs site to S3
+        working-directory: ./dbt
+        run: |
+          aws s3 sync target/ \
+            s3://${{ secrets.DBT_ARTIFACTS_BUCKET }}/prod/docs/ \
+            --include "*.json" \
+            --include "*.html" \
+            --include "*.css" \
+            --include "*.js" \
+            --delete
+
+      # Notification de fin de deploy
+      - name: Deploy summary
+        if: always()
+        run: |
+          echo "=========================================="
+          echo "🎯 PROD DEPLOY COMPLETE"
+          echo "=========================================="
+          echo "Status: ${{ job.status }}"
+          echo "Commit: ${{ github.sha }}"
+          echo "Manifest synced: s3://${{ secrets.DBT_ARTIFACTS_BUCKET }}/prod/manifest.json"
+          echo "=========================================="

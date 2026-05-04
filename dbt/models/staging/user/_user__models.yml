@@ -1,0 +1,90 @@
+version: 2
+
+models:
+  - name: stg_user__users
+    description: |
+      Staging des users. Cleanup et rename depuis le JSON source.
+      1 row = 1 user unique (déduplication faite ici si besoin).
+
+    config:
+      contract:
+        enforced: false  # On enforce les contracts seulement en marts
+
+    columns:
+      - name: user_id
+        description: Identifiant unique du user (UUID)
+        data_tests:
+          - not_null:
+              config:
+                severity: error
+          - unique:
+              config:
+                severity: error
+
+      - name: email
+        description: Email principal du user
+        data_tests:
+          - dbt_expectations.expect_column_values_to_match_regex:
+              regex: '^[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}$'
+              config:
+                severity: warn
+
+      - name: first_name
+        description: Prénom
+
+      - name: last_name
+        description: Nom de famille
+
+      - name: gender
+        description: Genre auto-déclaré
+        data_tests:
+          - accepted_values:
+              values: ['M', 'F', 'NB', 'OTHER', 'PREFER_NOT_TO_SAY']
+              config:
+                severity: warn
+
+      - name: phone_number
+        description: Numéro de téléphone
+
+      - name: address_street
+        description: Rue
+      - name: address_city
+        description: Ville
+      - name: address_state
+        description: État/Province
+      - name: address_zip_code
+        description: Code postal
+      - name: address_country
+        description: Pays (ISO 3166-1 alpha-2 attendu)
+        data_tests:
+          - dbt_expectations.expect_column_value_lengths_to_equal:
+              value: 2
+              config:
+                severity: warn
+
+      - name: registered_at
+        description: Timestamp de création du compte
+        data_tests:
+          - not_null:
+              config:
+                severity: warn
+          - dbt_utils.expression_is_true:
+              expression: "<= current_timestamp()"
+              config:
+                severity: warn
+
+      - name: birth_date
+        description: Date de naissance
+
+      - name: tags_variant
+        description: Tags utilisateur (VARIANT, à FLATTEN dans intermediate si besoin)
+
+      - name: ingested_at
+        description: Timestamp d'ingestion (depuis dt_current_timestamp source)
+        data_tests:
+          - not_null
+
+      - name: row_hash
+        description: Hash MD5 de (user_id, email, country) pour détection de changements
+        data_tests:
+          - not_null

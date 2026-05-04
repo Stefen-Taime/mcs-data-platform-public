@@ -1,0 +1,89 @@
+# =============================================================================
+# Workflow : Cleanup stale PR schemas (nightly safety net)
+# =============================================================================
+# Triggered : cron quotidien à 3h AM EST
+#
+# Filet de sécurité : drop tous les schemas DBT_PR_* plus vieux que 7 jours.
+# Couvre les cas où dbt_cleanup_pr.yml a échoué pour une raison ou une autre.
+# =============================================================================
+
+name: Cleanup Stale PR Schemas
+
+on:
+  schedule:
+    # 3h AM EST = 8h UTC. Cron : MIN HOUR DAY MONTH DAY_OF_WEEK
+    - cron: '0 8 * * *'
+
+  # Permet le trigger manuel
+  workflow_dispatch:
+    inputs:
+      max_age_days:
+        description: "Max age in days for PR schemas to keep"
+        required: true
+        default: '7'
+
+permissions:
+  id-token: write
+  contents: read
+
+env:
+  AWS_REGION: us-east-1
+  PYTHON_VERSION: '3.11'
+
+jobs:
+  cleanup-stale:
+    name: Drop Stale PR Schemas
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+
+      - name: Install dbt
+        working-directory: ./dbt
+        run: |
+          pip install --upgrade pip
+          pip install -r requirements.txt
+
+      - name: Configure AWS via OIDC
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ secrets.AWS_GITHUB_ACTIONS_ROLE_ARN }}
+          aws-region: ${{ env.AWS_REGION }}
+          role-session-name: dbt-cleanup-stale
+
+      - name: Setup Snowflake RSA key
+        run: |
+          mkdir -p ~/.snowflake
+          echo "${{ secrets.SNOWFLAKE_PRIVATE_KEY }}" > ~/.snowflake/dbt_svc_key.p8
+          chmod 600 ~/.snowflake/dbt_svc_key.p8
+          echo "DBT_SNOWFLAKE_PRIVATE_KEY_PATH=$HOME/.snowflake/dbt_svc_key.p8" >> $GITHUB_ENV
+
+      - name: Prepare dbt profile
+        run: bash scripts/prepare_ci_dbt_profile.sh
+
+      - name: dbt deps
+        working-directory: ./dbt
+        env:
+          SNOWFLAKE_ACCOUNT: ${{ secrets.SNOWFLAKE_ACCOUNT }}
+          SNOWFLAKE_USER: ${{ secrets.SNOWFLAKE_USER }}
+          PR_NUMBER: 'CLEANUP'
+        run: dbt deps --target ci
+
+      - name: Drop stale PR schemas
+        working-directory: ./dbt
+        env:
+          SNOWFLAKE_ACCOUNT: ${{ secrets.SNOWFLAKE_ACCOUNT }}
+          SNOWFLAKE_USER: ${{ secrets.SNOWFLAKE_USER }}
+          PR_NUMBER: 'CLEANUP'
+        run: |
+          MAX_AGE="${{ github.event.inputs.max_age_days || '7' }}"
+          dbt run-operation drop_stale_pr_schemas \
+            --target ci \
+            --args "{database: MCS_QA_DWH, max_age_days: ${MAX_AGE}}"

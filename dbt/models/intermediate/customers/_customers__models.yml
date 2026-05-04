@@ -1,0 +1,29 @@
+version: 2
+
+models:
+  - name: int_users__current_with_company
+    description: |
+      Users enrichis avec leur company principale (B2B) si applicable.
+      La company principale = celle qui apparaît le plus dans les orders du user.
+
+    columns:
+      - name: user_id
+        description: PK
+        data_tests:
+          - unique:
+              config: {severity: error}
+          - not_null:
+              config: {severity: error}
+
+      - name: customer_type
+        description: B2B ou B2C
+        data_tests:
+          - not_null
+          - accepted_values:
+              values: ['B2B', 'B2C']
+
+      - name: primary_company_id
+        description: FK vers company (NULL pour B2C)
+      - name: primary_company_name
+      - name: primary_company_industry
+      - name: primary_company_size_band

@@ -1,0 +1,63 @@
+version: 2
+
+models:
+  - name: int_orders__with_payments
+    description: |
+      Orders enrichis avec leurs paiements aggrégés.
+      1 row = 1 order avec totaux financiers.
+
+    columns:
+      - name: order_id
+        description: PK héritée de stg_commerce__orders
+        data_tests:
+          - unique:
+              config: {severity: error}
+          - not_null:
+              config: {severity: error}
+
+      - name: customer_id
+        description: FK vers user
+        data_tests:
+          - not_null
+
+      - name: company_id
+        description: FK vers company (NULL pour B2C)
+
+      - name: order_amount_cents
+        description: Montant de l'order tel que commandé
+      - name: gross_paid_cents
+        description: Montant total payé avec succès (somme des successful payments)
+      - name: net_paid_cents
+        description: Montant net (gross - fees)
+      - name: total_refunded_cents
+        description: Montant remboursé
+
+      - name: order_lifecycle_status
+        description: |
+          Status calculé combinant order_status et l'état des paiements :
+          - cancelled : order annulée
+          - unpaid : aucun paiement réussi
+          - refunded : au moins un refund
+          - completed : delivered + payée
+          - in_progress : sinon
+        data_tests:
+          - not_null
+          - accepted_values:
+              values: ['cancelled', 'unpaid', 'refunded', 'completed', 'in_progress']
+
+      - name: is_paid
+        description: TRUE si au moins un payment réussi
+        data_tests:
+          - not_null
+
+      - name: has_refund
+        description: TRUE si au moins un refund
+
+      # Tests métier au niveau modèle
+    data_tests:
+      # Cohérence financière : si payée et pas refundée, gross_paid >= order_amount
+      - dbt_utils.expression_is_true:
+          expression: "gross_paid_cents >= order_amount_cents"
+          config:
+            severity: warn
+            where: "is_paid AND NOT has_refund AND order_lifecycle_status = 'completed'"

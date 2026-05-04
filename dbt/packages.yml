@@ -1,0 +1,37 @@
+# =============================================================================
+# Packages dbt (dépendances)
+# =============================================================================
+# Installer avec : dbt deps
+# Voir : https://hub.getdbt.com
+# =============================================================================
+
+packages:
+  # Utilitaires SQL généraux : surrogate_key, date_spine, deduplicate, etc.
+  # https://hub.getdbt.com/dbt-labs/dbt_utils/latest/
+  - package: dbt-labs/dbt_utils
+    version: [">=1.2.0", "<2.0.0"]
+
+  # Tests data quality avancés : expect_column_values_to_be_between, etc.
+  # https://hub.getdbt.com/calogica/dbt_expectations/latest/
+  - package: calogica/dbt_expectations
+    version: [">=0.10.0", "<1.0.0"]
+
+  # Audit helper : compare 2 versions d'un modèle (release validation)
+  # https://hub.getdbt.com/dbt-labs/audit_helper/latest/
+  - package: dbt-labs/audit_helper
+    version: [">=0.12.0", "<1.0.0"]
+
+  # Project evaluator : enforce les best practices dans la CI
+  # https://hub.getdbt.com/dbt-labs/dbt_project_evaluator/latest/
+  - package: dbt-labs/dbt_project_evaluator
+    version: [">=0.14.0", "<1.0.0"]
+
+  # Elementary : observability + alerting (Phase 8)
+  # https://hub.getdbt.com/elementary-data/elementary/latest/
+  - package: elementary-data/elementary
+    version: [">=0.16.0", "<1.0.0"]
+
+  # dbt-constraints : enforce PK/FK dans Snowflake (informational only mais utile)
+  # https://hub.getdbt.com/Snowflake-Labs/dbt_constraints/latest/
+  - package: Snowflake-Labs/dbt_constraints
+    version: [">=1.0.0", "<2.0.0"]

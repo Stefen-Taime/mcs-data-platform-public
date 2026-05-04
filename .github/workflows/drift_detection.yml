@@ -1,0 +1,192 @@
+# =============================================================================
+# Workflow : Drift detection (QA vs PROD)
+# =============================================================================
+# Triggered : nightly cron à 5h AM EST
+#
+# Détecte les divergences entre QA et PROD :
+# - Modèles présents en QA mais pas en PROD (= changements en cours de promotion)
+# - Modèles présents en PROD mais pas en QA (= deprecation oubliée)
+# - Configs différentes (materialization, tags, schema)
+# - Schemas différents (= breaking change non promu)
+#
+# Si drift détecté > 7 jours → notification Slack au CTO.
+# =============================================================================
+
+name: Drift Detection (QA vs PROD)
+
+on:
+  schedule:
+    - cron: '0 10 * * *'  # 5h AM EST = 10h UTC
+
+  workflow_dispatch:
+
+permissions:
+  id-token: write
+  contents: read
+
+env:
+  AWS_REGION: us-east-1
+  PYTHON_VERSION: '3.11'
+
+jobs:
+  detect-drift:
+    name: Detect drift between QA and PROD manifests
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+
+      - name: Configure AWS via OIDC
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ secrets.AWS_GITHUB_ACTIONS_ROLE_ARN }}
+          aws-region: ${{ env.AWS_REGION }}
+          role-session-name: drift-detection
+
+      - name: Download QA and PROD manifests
+        run: |
+          mkdir -p manifests
+          aws s3 cp s3://${{ secrets.DBT_ARTIFACTS_BUCKET }}/qa/manifest.json manifests/qa.json
+          aws s3 cp s3://${{ secrets.DBT_ARTIFACTS_BUCKET }}/prod/manifest.json manifests/prod.json
+
+      - name: Compare manifests
+        id: compare
+        run: |
+          python3 - <<'EOF'
+          import json
+          import os
+          import sys
+          from pathlib import Path
+
+          qa = json.loads(Path("manifests/qa.json").read_text())
+          prod = json.loads(Path("manifests/prod.json").read_text())
+
+          qa_models = {
+              k: v for k, v in qa.get("nodes", {}).items()
+              if v.get("resource_type") == "model"
+          }
+          prod_models = {
+              k: v for k, v in prod.get("nodes", {}).items()
+              if v.get("resource_type") == "model"
+          }
+
+          # Sets de model IDs
+          qa_ids = set(qa_models.keys())
+          prod_ids = set(prod_models.keys())
+
+          only_in_qa = qa_ids - prod_ids
+          only_in_prod = prod_ids - qa_ids
+          common = qa_ids & prod_ids
+
+          # Check les diffs sur les models communs
+          config_diffs = []
+          for model_id in common:
+              qa_config = qa_models[model_id].get("config", {})
+              prod_config = prod_models[model_id].get("config", {})
+
+              # On compare seulement les champs critiques (materialized, schema, tags)
+              critical_fields = ["materialized", "schema", "tags", "unique_key"]
+              diffs = {}
+              for field in critical_fields:
+                  if qa_config.get(field) != prod_config.get(field):
+                      diffs[field] = {
+                          "qa": qa_config.get(field),
+                          "prod": prod_config.get(field),
+                      }
+              if diffs:
+                  config_diffs.append({
+                      "model": model_id.split(".")[-1],
+                      "diffs": diffs,
+                  })
+
+          # Output report
+          report = {
+              "summary": {
+                  "qa_total": len(qa_ids),
+                  "prod_total": len(prod_ids),
+                  "common": len(common),
+                  "only_in_qa": len(only_in_qa),
+                  "only_in_prod": len(only_in_prod),
+                  "config_diffs": len(config_diffs),
+              },
+              "models_only_in_qa": sorted([m.split(".")[-1] for m in only_in_qa]),
+              "models_only_in_prod": sorted([m.split(".")[-1] for m in only_in_prod]),
+              "config_drifts": config_diffs[:20],  # Limite à 20 pour la lisibilité
+          }
+
+          print("=" * 60)
+          print("📊 DRIFT DETECTION REPORT")
+          print("=" * 60)
+          print(json.dumps(report, indent=2))
+          print("=" * 60)
+
+          # Save pour les steps suivants
+          Path("drift_report.json").write_text(json.dumps(report, indent=2))
+
+          # Determine si drift est significatif (à notifier)
+          significant_drift = (
+              len(only_in_qa) > 5  # plus de 5 models en attente de promotion
+              or len(only_in_prod) > 0  # tout model en PROD seul = oubli
+              or len(config_diffs) > 0
+          )
+
+          # Set GitHub output
+          with open(os.environ["GITHUB_OUTPUT"], "a") as fp:
+              fp.write(f"significant_drift={'true' if significant_drift else 'false'}\n")
+              fp.write(f"only_in_qa={len(only_in_qa)}\n")
+              fp.write(f"only_in_prod={len(only_in_prod)}\n")
+              fp.write(f"config_diffs={len(config_diffs)}\n")
+          EOF
+
+      - name: Upload drift report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: drift-report-${{ github.run_id }}
+          path: drift_report.json
+          retention-days: 30
+
+      - name: Notify if significant drift
+        if: steps.compare.outputs.significant_drift == 'true'
+        env:
+          SLACK_WEBHOOK_URL: ${{ secrets.SLACK_WEBHOOK_URL }}
+          ONLY_QA: ${{ steps.compare.outputs.only_in_qa }}
+          ONLY_PROD: ${{ steps.compare.outputs.only_in_prod }}
+          CONFIG_DIFFS: ${{ steps.compare.outputs.config_diffs }}
+          RUN_ID: ${{ github.run_id }}
+        run: |
+          if [ -z "$SLACK_WEBHOOK_URL" ]; then
+            echo "SLACK_WEBHOOK_URL not configured; skipping Slack notification."
+            exit 0
+          fi
+
+          # Build le payload via Python (évite les problèmes d'escaping bash heredoc)
+          python3 - <<'PYEOF' > /tmp/slack_payload.json
+          import json, os
+          payload = {
+              "text": "📊 Drift detected QA ↔ PROD",
+              "blocks": [
+                  {"type": "header", "text": {"type": "plain_text", "text": "⚠️ Drift QA ↔ PROD"}},
+                  {"type": "section", "fields": [
+                      {"type": "mrkdwn", "text": f"*Models only in QA:*\n{os.environ['ONLY_QA']}"},
+                      {"type": "mrkdwn", "text": f"*Models only in PROD:*\n{os.environ['ONLY_PROD']}"},
+                      {"type": "mrkdwn", "text": f"*Config diffs:*\n{os.environ['CONFIG_DIFFS']}"},
+                  ]},
+                  {"type": "section", "text": {"type": "mrkdwn", "text":
+                      "*Action :* Considère ouvrir une PR de release pour promouvoir les changements de QA vers PROD."}},
+                  {"type": "section", "text": {"type": "mrkdwn", "text":
+                      f"*Detail :* Voir l'artifact `drift-report-{os.environ['RUN_ID']}` dans GitHub Actions."}},
+              ],
+          }
+          print(json.dumps(payload))
+          PYEOF
+
+          curl -X POST -H 'Content-Type: application/json' \
+            --data @/tmp/slack_payload.json \
+            "$SLACK_WEBHOOK_URL"

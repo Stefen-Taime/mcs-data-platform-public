@@ -1,0 +1,95 @@
+# =============================================================================
+# profiles.yml — TEMPLATE
+# =============================================================================
+# Copier ce fichier vers ~/.dbt/profiles.yml et remplir les valeurs.
+# OU dans le repo en tant que profiles.yml (déjà dans .gitignore).
+#
+# Les valeurs doivent matcher l'output de Terraform 02-snowflake :
+#   cd infrastructure/02-snowflake && terraform output dbt_connection_config
+#
+# Authentification : RSA key-pair (JWT) — pas de password.
+# =============================================================================
+
+mcs_data_platform:
+  # Default target pour le développement local
+  target: dev
+
+  outputs:
+    # ----------------------------------------------------------------------
+    # DEV : ton sandbox personnel. Schéma préfixé par ton username pour
+    # éviter les collisions entre devs (géré par macros/generate_schema_name.sql).
+    # ----------------------------------------------------------------------
+    dev:
+      type: snowflake
+      account: <ORG_NAME>-<ACCOUNT_NAME>  # ex: ABCDEFG-XY12345
+      user: MCS_DBT_SVC
+
+      # Auth par RSA key-pair (JWT)
+      authenticator: jwt
+      private_key_path: ../scripts/keys/dbt_svc_key.p8
+
+      role: MCS_DBT_TRANSFORMER
+      database: MCS_DEV_DWH
+      warehouse: MCS_DEV_DBT_WH
+      schema: DBT_DEV  # Sera transformé en DBT_DEV_<USERNAME> par generate_schema_name
+
+      threads: 4
+      query_tag: "dbt-{{ env_var('USER', 'unknown') }}"
+      client_session_keep_alive: false
+
+    # ----------------------------------------------------------------------
+    # CI : pour les PR builds. Schéma éphémère par numéro de PR.
+    # ----------------------------------------------------------------------
+    ci:
+      type: snowflake
+      account: <ORG_NAME>-<ACCOUNT_NAME>
+      user: MCS_DBT_SVC
+
+      authenticator: jwt
+      private_key_path: "{{ env_var('DBT_SNOWFLAKE_PRIVATE_KEY_PATH') }}"
+
+      role: MCS_DBT_TRANSFORMER
+      database: MCS_QA_DWH
+      warehouse: MCS_CI_DBT_WH
+      schema: "DBT_PR_{{ env_var('PR_NUMBER', 'LOCAL') }}"
+
+      threads: 8
+      query_tag: "dbt-ci-pr-{{ env_var('PR_NUMBER', 'unknown') }}"
+
+    # ----------------------------------------------------------------------
+    # QA : déploiement vers QA après merge sur main, avant prod.
+    # ----------------------------------------------------------------------
+    qa:
+      type: snowflake
+      account: <ORG_NAME>-<ACCOUNT_NAME>
+      user: MCS_DBT_SVC
+
+      authenticator: jwt
+      private_key_path: "{{ env_var('DBT_SNOWFLAKE_PRIVATE_KEY_PATH') }}"
+
+      role: MCS_DBT_TRANSFORMER
+      database: MCS_QA_DWH
+      warehouse: MCS_QA_DBT_WH
+      schema: ANALYTICS
+
+      threads: 8
+      query_tag: "dbt-qa"
+
+    # ----------------------------------------------------------------------
+    # PROD : déploiement de la branche main après tag de release.
+    # ----------------------------------------------------------------------
+    prod:
+      type: snowflake
+      account: <ORG_NAME>-<ACCOUNT_NAME>
+      user: MCS_DBT_SVC
+
+      authenticator: jwt
+      private_key_path: "{{ env_var('DBT_SNOWFLAKE_PRIVATE_KEY_PATH') }}"
+
+      role: MCS_DBT_TRANSFORMER
+      database: MCS_PROD_DWH
+      warehouse: MCS_PROD_DBT_WH
+      schema: ANALYTICS
+
+      threads: 8
+      query_tag: "dbt-prod"

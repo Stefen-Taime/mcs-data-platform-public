@@ -1,0 +1,17 @@
+# Copie ce fichier en terraform.tfvars et remplis les valeurs.
+# NE JAMAIS committer terraform.tfvars dans Git (déjà dans .gitignore).
+
+aws_region  = "us-east-1"
+environment = "poc"
+
+# External ID : génère une valeur aléatoire avec :
+#   openssl rand -hex 24
+# Garde-la secrète et fournis-la EXACTEMENT pareille au CREATE EXTERNAL VOLUME Snowflake.
+snowflake_external_id = "REPLACE_ME_WITH_RANDOM_HEX_VALUE_MIN_16_CHARS"
+
+# Au PREMIER apply : laisser null (commenté).
+# Au DEUXIÈME apply : décommenter et remplir avec l'ARN récupéré via DESCRIBE EXTERNAL VOLUME.
+# snowflake_iam_user_arn = "arn:aws:iam::xxxxxxxxxxxx:user/abcd-s-XXXX"
+
+# Pour le POC, ok. En prod : false.
+allow_bucket_destroy = true

@@ -1,0 +1,39 @@
+version: 2
+
+sources:
+  - name: raw_company
+    description: |
+      Données entreprises B2B ingérées depuis open-source-data.
+      Format source : JSON.
+      Use case : master data clients corporate (concessionnaires, flottes...)
+
+    database: "{{ target.database }}"
+    schema: RAW
+
+    loaded_at_field: dt_current_timestamp
+
+    freshness:
+      warn_after: {count: 24, period: hour}
+      error_after: {count: 48, period: hour}
+
+    tables:
+      - name: COMPANY
+        identifier: COMPANY
+        description: Master data entreprises (Iceberg table)
+        tags: ["iceberg", "raw", "company_data"]
+
+        columns:
+          - name: company_id
+            description: Identifiant unique de la company (UUID)
+            data_tests:
+              - not_null:
+                  config:
+                    severity: error
+              - unique:
+                  config:
+                    severity: warn
+
+          - name: dt_current_timestamp
+            description: Timestamp d'ingestion
+            data_tests:
+              - not_null

@@ -1,0 +1,53 @@
+# =============================================================================
+# pre-commit hooks
+# =============================================================================
+# Setup :
+#   pip install pre-commit
+#   pre-commit install
+#
+# Les hooks tournent automatiquement à chaque git commit.
+# https://pre-commit.com
+# =============================================================================
+
+repos:
+  # Hooks génériques (whitespace, EOF, etc.)
+  - repo: https://github.com/pre-commit/pre-commit-hooks
+    rev: v4.6.0
+    hooks:
+      - id: trailing-whitespace
+      - id: end-of-file-fixer
+      - id: check-yaml
+      - id: check-added-large-files
+        args: ['--maxkb=500']
+      - id: check-merge-conflict
+      - id: detect-private-key  # Empêche de commit des clés RSA accidentellement
+      - id: mixed-line-ending
+
+  # SQLFluff : lint des fichiers SQL
+  - repo: https://github.com/sqlfluff/sqlfluff
+    rev: 3.0.0
+    hooks:
+      - id: sqlfluff-lint
+        files: \.sql$
+        args: [--dialect, snowflake, --templater, dbt]
+      - id: sqlfluff-fix
+        files: \.sql$
+        args: [--dialect, snowflake, --templater, dbt]
+
+  # YAML formatter (yamllint)
+  - repo: https://github.com/adrienverge/yamllint
+    rev: v1.35.1
+    hooks:
+      - id: yamllint
+        args: ['-d', '{extends: relaxed, rules: {line-length: {max: 120}}}']
+
+  # dbt-checkpoint : enforce les best practices dbt
+  # https://github.com/dbt-checkpoint/dbt-checkpoint
+  - repo: https://github.com/dbt-checkpoint/dbt-checkpoint
+    rev: v2.0.5
+    hooks:
+      - id: check-model-has-description
+      - id: check-model-has-tests
+        args: ["--tests", "unique", "not_null"]
+      - id: check-source-has-freshness
+      - id: check-script-has-no-table-name  # interdit hardcoded db.schema.table

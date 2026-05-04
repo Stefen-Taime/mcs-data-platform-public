@@ -1,0 +1,44 @@
+# =============================================================================
+# terraform.tfvars - TEMPLATE
+# =============================================================================
+# Copier vers terraform.tfvars et remplir les valeurs.
+# Ce fichier est gitignored (ne JAMAIS commit avec des secrets).
+#
+# Pré-requis :
+# 1. Compte Astronomer créé : https://www.astronomer.io/
+# 2. Trial activé (14 jours gratuits) ou abonnement
+# 3. Organization API token créé : Astro UI → Org Settings → API Tokens
+#    Permissions : Organization Owner
+#    Export : export ASTRO_API_TOKEN="<token>"
+# =============================================================================
+
+# -----------------------------------------------------------------------------
+# Astro
+# -----------------------------------------------------------------------------
+# Trouve dans l'URL : https://cloud.astronomer.io/orgs/<ORG_ID>/...
+astro_organization_id = "cln1234567890abcdef"
+
+# Naming
+project_name = "mcs"
+
+# Astro Runtime version (vérifier https://www.astronomer.io/docs/astro/runtime-release-notes)
+astro_runtime_version = "13.0.0"
+
+# Cloud
+cloud_provider = "AWS"
+region         = "us-east-1"
+
+# Alertes
+contact_emails = ["stefen.taime@mcsedition.com"]
+
+# -----------------------------------------------------------------------------
+# Snowflake (consommé par Airflow via env vars sécurisées)
+# -----------------------------------------------------------------------------
+snowflake_account = "ABCDEFG-XY12345"
+snowflake_user    = "MCS_AIRFLOW_SVC"
+
+# Clé privée RSA encodée en base64.
+# Generation :
+#   base64 -i scripts/keys/airflow_svc_key.p8 | tr -d '\n'
+# Le fichier .p8 doit être au format PEM PKCS#8 (encrypted=False).
+snowflake_private_key_b64 = "LS0tLS1CRUdJTi..."

@@ -1,0 +1,35 @@
+# =============================================================================
+# Airflow project gitignore
+# =============================================================================
+
+# Astro local artifacts
+.astro/dag-integrity-test-state/
+airflow.db
+unittests.cfg
+webserver_config.py
+airflow.cfg
+logs/
+plugins/__pycache__/
+
+# Secrets
+.env
+.envrc
+include/keys/
+include/.snowflake/
+
+# Python
+__pycache__/
+*.pyc
+.venv/
+venv/
+.pytest_cache/
+
+# IDE
+.vscode/
+.idea/
+.DS_Store
+
+# Test artifacts
+htmlcov/
+.coverage
+*.coverage.*

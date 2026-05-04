@@ -1,0 +1,29 @@
+# =============================================================================
+# CODEOWNERS - Auto-assignement des reviewers sur les PRs
+# =============================================================================
+# Format : <pattern> <user-or-team>
+# https://docs.github.com/en/repositories/managing-your-repositorys-settings-and-security/customizing-your-repository/about-code-owners
+# =============================================================================
+
+# Default : tout est owné par data-engineering team (peut être un seul user)
+*                                       @Stefen-Taime
+
+# Infrastructure : Terraform = changements sensibles
+/infrastructure/                        @Stefen-Taime
+/modules/                               @Stefen-Taime
+*.tf                                    @Stefen-Taime
+
+# CI/CD : changements sur les workflows
+/.github/                               @Stefen-Taime
+
+# dbt project structure : config files = critical
+/dbt/dbt_project.yml                    @Stefen-Taime
+/dbt/packages.yml                       @Stefen-Taime
+/dbt/profiles.yml.example               @Stefen-Taime
+/dbt/macros/                            @Stefen-Taime
+
+# Marts : cohérence cross-domains, requièrent review attentif
+/dbt/models/marts/                      @Stefen-Taime
+
+# Snapshots : SCD2 = critical, peut casser l'historique
+/dbt/snapshots/                         @Stefen-Taime

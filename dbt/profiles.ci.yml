@@ -1,0 +1,113 @@
+mcs_data_platform:
+  target: dev
+
+  outputs:
+    dev:
+      type: snowflake
+      account: "{{ env_var('SNOWFLAKE_ACCOUNT') }}"
+      user: "{{ env_var('SNOWFLAKE_USER') }}"
+      authenticator: snowflake_jwt
+      private_key_path: "{{ env_var('DBT_SNOWFLAKE_PRIVATE_KEY_PATH') }}"
+      role: MCS_DBT_TRANSFORMER
+      database: MCS_DEV_DWH
+      warehouse: MCS_DEV_DBT_WH
+      schema: DBT_DEV
+      threads: 4
+      query_tag: "dbt-dev-ci"
+      client_session_keep_alive: false
+
+    ci:
+      type: snowflake
+      account: "{{ env_var('SNOWFLAKE_ACCOUNT') }}"
+      user: "{{ env_var('SNOWFLAKE_USER') }}"
+      authenticator: snowflake_jwt
+      private_key_path: "{{ env_var('DBT_SNOWFLAKE_PRIVATE_KEY_PATH') }}"
+      role: MCS_DBT_TRANSFORMER
+      database: MCS_QA_DWH
+      warehouse: MCS_CI_DBT_WH
+      schema: "DBT_PR_{{ env_var('PR_NUMBER', 'LOCAL') }}"
+      threads: 8
+      query_tag: "dbt-ci-pr-{{ env_var('PR_NUMBER', 'unknown') }}"
+
+    qa:
+      type: snowflake
+      account: "{{ env_var('SNOWFLAKE_ACCOUNT') }}"
+      user: "{{ env_var('SNOWFLAKE_USER') }}"
+      authenticator: snowflake_jwt
+      private_key_path: "{{ env_var('DBT_SNOWFLAKE_PRIVATE_KEY_PATH') }}"
+      role: MCS_DBT_TRANSFORMER
+      database: MCS_QA_DWH
+      warehouse: MCS_QA_DBT_WH
+      schema: ANALYTICS
+      threads: 8
+      query_tag: "dbt-qa"
+
+    prod:
+      type: snowflake
+      account: "{{ env_var('SNOWFLAKE_ACCOUNT') }}"
+      user: "{{ env_var('SNOWFLAKE_USER') }}"
+      authenticator: snowflake_jwt
+      private_key_path: "{{ env_var('DBT_SNOWFLAKE_PRIVATE_KEY_PATH') }}"
+      role: MCS_DBT_TRANSFORMER
+      database: MCS_PROD_DWH
+      warehouse: MCS_PROD_DBT_WH
+      schema: ANALYTICS
+      threads: 8
+      query_tag: "dbt-prod"
+
+elementary:
+  target: dev
+
+  outputs:
+    dev:
+      type: snowflake
+      account: "{{ env_var('SNOWFLAKE_ACCOUNT') }}"
+      user: "{{ env_var('SNOWFLAKE_USER') }}"
+      authenticator: snowflake_jwt
+      private_key_path: "{{ env_var('DBT_SNOWFLAKE_PRIVATE_KEY_PATH') }}"
+      role: MCS_DBT_TRANSFORMER
+      database: MCS_DEV_DWH
+      warehouse: MCS_DEV_DBT_WH
+      schema: ELEMENTARY
+      threads: 4
+      query_tag: "elementary-dev"
+      client_session_keep_alive: false
+
+    ci:
+      type: snowflake
+      account: "{{ env_var('SNOWFLAKE_ACCOUNT') }}"
+      user: "{{ env_var('SNOWFLAKE_USER') }}"
+      authenticator: snowflake_jwt
+      private_key_path: "{{ env_var('DBT_SNOWFLAKE_PRIVATE_KEY_PATH') }}"
+      role: MCS_DBT_TRANSFORMER
+      database: MCS_QA_DWH
+      warehouse: MCS_CI_DBT_WH
+      schema: ELEMENTARY
+      threads: 8
+      query_tag: "elementary-ci-pr-{{ env_var('PR_NUMBER', 'unknown') }}"
+
+    qa:
+      type: snowflake
+      account: "{{ env_var('SNOWFLAKE_ACCOUNT') }}"
+      user: "{{ env_var('SNOWFLAKE_USER') }}"
+      authenticator: snowflake_jwt
+      private_key_path: "{{ env_var('DBT_SNOWFLAKE_PRIVATE_KEY_PATH') }}"
+      role: MCS_DBT_TRANSFORMER
+      database: MCS_QA_DWH
+      warehouse: MCS_QA_DBT_WH
+      schema: ELEMENTARY
+      threads: 8
+      query_tag: "elementary-qa"
+
+    prod:
+      type: snowflake
+      account: "{{ env_var('SNOWFLAKE_ACCOUNT') }}"
+      user: "{{ env_var('SNOWFLAKE_USER') }}"
+      authenticator: snowflake_jwt
+      private_key_path: "{{ env_var('DBT_SNOWFLAKE_PRIVATE_KEY_PATH') }}"
+      role: MCS_DBT_TRANSFORMER
+      database: MCS_PROD_DWH
+      warehouse: MCS_PROD_DBT_WH
+      schema: ELEMENTARY
+      threads: 8
+      query_tag: "elementary-prod"

@@ -1,0 +1,26 @@
+# =============================================================================
+# Python dependencies pour mcs-data-platform-dbt
+# =============================================================================
+# Installer dans un virtualenv :
+#   python -m venv .venv
+#   source .venv/bin/activate
+#   pip install -r requirements.txt
+# =============================================================================
+
+# dbt + adapter Snowflake
+# Aligne avec airflow/Dockerfile et le manifest généré pour Cosmos.
+dbt-core==1.11.8
+dbt-snowflake==1.11.4
+
+# Linting SQL
+sqlfluff>=3.0.0,<4.0.0
+sqlfluff-templater-dbt>=3.0.0,<4.0.0
+
+# YAML linting
+yamllint>=1.35.0
+
+# Pre-commit hooks
+pre-commit>=3.7.0
+
+# Cryptography (pour la lecture des clés RSA)
+cryptography>=42.0.0

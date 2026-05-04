@@ -1,0 +1,49 @@
+version: 2
+
+sources:
+  - name: raw_stripe
+    description: |
+      Données de paiements Stripe ingérées depuis open-source-data.
+      Format source : CSV.
+      Use case : paiements liés aux orders, facturation, refunds.
+
+    database: "{{ target.database }}"
+    schema: RAW
+
+    loaded_at_field: dt_current_timestamp
+
+    freshness:
+      warn_after: {count: 6, period: hour}     # Très strict pour les paiements
+      error_after: {count: 12, period: hour}
+
+    tables:
+      - name: STRIPE
+        identifier: STRIPE
+        description: Paiements Stripe (Iceberg table)
+        tags: ["iceberg", "raw", "payments", "pii"]  # PII : nécessite grant restrictif
+
+        columns:
+          - name: payment_id
+            description: Identifiant unique du paiement (Stripe charge ID)
+            data_tests:
+              - not_null:
+                  config:
+                    severity: error
+              - unique:
+                  config:
+                    severity: warn
+
+          - name: order_id
+            description: FK vers commerce.order_id
+            data_tests:
+              - not_null
+
+          - name: amount
+            description: Montant en cents (Stripe stocke toujours en cents)
+            data_tests:
+              - not_null
+
+          - name: dt_current_timestamp
+            description: Timestamp d'ingestion
+            data_tests:
+              - not_null

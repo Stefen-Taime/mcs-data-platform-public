@@ -1,0 +1,54 @@
+# =============================================================================
+# Dependabot : updates automatisés des dépendances
+# =============================================================================
+# https://docs.github.com/en/code-security/dependabot/dependabot-version-updates/configuration-options-for-the-dependabot.yml-file
+# =============================================================================
+
+version: 2
+
+updates:
+  # Python deps (dbt + sqlfluff + ...)
+  - package-ecosystem: "pip"
+    directory: "/dbt"
+    schedule:
+      interval: "weekly"
+      day: "monday"
+    open-pull-requests-limit: 5
+    reviewers:
+      - "Stefen-Taime"
+    commit-message:
+      prefix: "chore(deps)"
+    groups:
+      # Group dbt-related deps together
+      dbt:
+        patterns:
+          - "dbt-*"
+      # Group linting/dev deps
+      dev-tools:
+        patterns:
+          - "sqlfluff*"
+          - "pre-commit*"
+          - "yamllint*"
+
+  # GitHub Actions versions
+  - package-ecosystem: "github-actions"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+      day: "monday"
+    open-pull-requests-limit: 3
+    reviewers:
+      - "Stefen-Taime"
+    commit-message:
+      prefix: "chore(ci)"
+
+  # Terraform module versions (si on en pin officiellement)
+  - package-ecosystem: "terraform"
+    directory: "/infrastructure/01-aws"
+    schedule:
+      interval: "monthly"
+    open-pull-requests-limit: 2
+    reviewers:
+      - "Stefen-Taime"
+    commit-message:
+      prefix: "chore(tf)"

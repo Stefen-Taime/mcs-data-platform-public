@@ -1,0 +1,267 @@
+# =============================================================================
+# Workflow : dbt Slim CI (PR validation)
+# =============================================================================
+# Triggered : à l'ouverture/update d'une PR vers `dev` ou `main`
+#
+# Stratégie Slim CI :
+# 1. Download manifest.json de prod depuis S3 (état de référence)
+# 2. Génère un schéma éphémère DBT_PR_<NUM>__<SHA> dans MCS_QA_DWH
+# 3. Clone les modèles incremental existants en prod vers le PR schema
+#    (sinon is_incremental() = false → full-refresh, lent et inutile)
+# 4. dbt build --select state:modified+ --defer --state ./prod-manifest
+#    → ne build QUE les modèles modifiés et leurs descendants
+# 5. Post le résultat en commentaire sur la PR
+#
+# Authentification :
+# - AWS via OIDC (pas de long-lived keys)
+# - Snowflake via RSA key-pair JWT (pas de password)
+#
+# Sources : datacoves 2026, datafold blog, bruno-szdl/dbt-ci-cd
+# =============================================================================
+
+name: dbt Slim CI
+
+on:
+  pull_request:
+    branches:
+      - dev
+      - main
+    paths:
+      - 'dbt/**'
+      - '.github/workflows/dbt_ci.yml'
+
+# Permissions nécessaires pour OIDC + commenter sur les PRs
+permissions:
+  id-token: write    # Required for OIDC
+  contents: read     # Checkout repo
+  pull-requests: write  # Post comment with results
+
+# Annule les runs en cours si on push une nouvelle commit sur la même PR
+concurrency:
+  group: dbt-ci-pr-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+env:
+  AWS_REGION: us-east-1
+  # Note : on utilise des paths absolus (github.workspace) parce que les steps
+  # ont `working-directory: ./dbt` ; un path relatif `./dbt` deviendrait
+  # `./dbt/dbt` une fois rebasé sur le cwd du step et casserait `dbt deps`.
+  DBT_PROFILES_DIR: ${{ github.workspace }}/dbt
+  DBT_PROJECT_DIR: ${{ github.workspace }}/dbt
+  PYTHON_VERSION: '3.11'
+  DBT_VERSION: '1.9.0'
+
+jobs:
+  slim-ci:
+    name: Slim CI Build
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+
+    # Variables d'env propres à ce job (consommées par profiles.yml et nos macros)
+    env:
+      PR_NUMBER: ${{ github.event.pull_request.number }}
+      PR_SHA: ${{ github.event.pull_request.head.sha }}
+
+    steps:
+      # ----------------------------------------------------------------------
+      # Setup
+      # ----------------------------------------------------------------------
+      - name: Checkout PR branch
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0  # Important pour git diff sur les modèles modifiés
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+          cache: 'pip'
+          cache-dependency-path: dbt/requirements.txt
+
+      - name: Install dbt + dependencies
+        working-directory: ./dbt
+        run: |
+          pip install --upgrade pip
+          pip install -r requirements.txt
+          dbt --version
+
+      # ----------------------------------------------------------------------
+      # AWS via OIDC : pas de long-lived credentials
+      # ----------------------------------------------------------------------
+      - name: Configure AWS credentials via OIDC
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ secrets.AWS_GITHUB_ACTIONS_ROLE_ARN }}
+          aws-region: ${{ env.AWS_REGION }}
+          role-session-name: dbt-ci-pr-${{ github.event.pull_request.number }}
+
+      # ----------------------------------------------------------------------
+      # Configure Snowflake RSA key (depuis GitHub Secret)
+      # ----------------------------------------------------------------------
+      - name: Setup Snowflake RSA key
+        run: |
+          mkdir -p ~/.snowflake
+          echo "${{ secrets.SNOWFLAKE_PRIVATE_KEY }}" > ~/.snowflake/dbt_svc_key.p8
+          chmod 600 ~/.snowflake/dbt_svc_key.p8
+          echo "DBT_SNOWFLAKE_PRIVATE_KEY_PATH=$HOME/.snowflake/dbt_svc_key.p8" >> $GITHUB_ENV
+
+      - name: Prepare dbt profile
+        run: bash scripts/prepare_ci_dbt_profile.sh
+
+      # ----------------------------------------------------------------------
+      # Download manifest.json de prod depuis S3
+      # ----------------------------------------------------------------------
+      - name: Download prod manifest.json from S3
+        id: download_manifest
+        working-directory: ./dbt
+        run: |
+          mkdir -p prod-manifest
+          # Tente de télécharger ; si pas trouvé, marque le step comme "no manifest"
+          # (typiquement le tout premier déploiement)
+          if aws s3 cp s3://${{ secrets.DBT_ARTIFACTS_BUCKET }}/prod/manifest.json prod-manifest/manifest.json 2>/dev/null; then
+            echo "manifest_exists=true" >> $GITHUB_OUTPUT
+            echo "✅ Production manifest téléchargé"
+          else
+            echo "manifest_exists=false" >> $GITHUB_OUTPUT
+            echo "⚠️ Aucun manifest de prod trouvé. Premier deploy ?"
+            echo "Will do a full build on PR schema instead of slim CI."
+          fi
+
+      # ----------------------------------------------------------------------
+      # dbt deps (packages)
+      # ----------------------------------------------------------------------
+      - name: dbt deps
+        working-directory: ./dbt
+        env:
+          DBT_TARGET: ci
+          SNOWFLAKE_ACCOUNT: ${{ secrets.SNOWFLAKE_ACCOUNT }}
+          SNOWFLAKE_USER: ${{ secrets.SNOWFLAKE_USER }}
+        run: dbt deps --target ci
+
+      # ----------------------------------------------------------------------
+      # dbt debug (vérifie la connexion avant de construire)
+      # ----------------------------------------------------------------------
+      - name: dbt debug
+        working-directory: ./dbt
+        env:
+          DBT_TARGET: ci
+          SNOWFLAKE_ACCOUNT: ${{ secrets.SNOWFLAKE_ACCOUNT }}
+          SNOWFLAKE_USER: ${{ secrets.SNOWFLAKE_USER }}
+        run: dbt debug --target ci
+
+      # ----------------------------------------------------------------------
+      # Clone des modèles incremental de prod vers le PR schema
+      # ----------------------------------------------------------------------
+      # Sans clone : is_incremental() = false dans le PR schema (table inexistante)
+      # → full-refresh inutile, scan complet de la source.
+      # Avec clone : is_incremental() = true → seulement les rows modifiées.
+      # ----------------------------------------------------------------------
+      - name: Clone incremental models from prod
+        if: steps.download_manifest.outputs.manifest_exists == 'true'
+        working-directory: ./dbt
+        env:
+          DBT_TARGET: ci
+          SNOWFLAKE_ACCOUNT: ${{ secrets.SNOWFLAKE_ACCOUNT }}
+          SNOWFLAKE_USER: ${{ secrets.SNOWFLAKE_USER }}
+        run: |
+          dbt clone \
+            --select config.materialized:incremental \
+            --state ./prod-manifest \
+            --target ci || echo "⚠️ Clone failed but continuing (probably no incremental models in prod yet)"
+
+      # ----------------------------------------------------------------------
+      # SLIM BUILD : seulement les modèles modifiés + descendants
+      # ----------------------------------------------------------------------
+      # Flags utilisés :
+      # --select state:modified+   : modèles modifiés et tous leurs descendants
+      # --defer                    : utilise prod pour les modèles non modifiés
+      # --state ./prod-manifest    : path vers le manifest de prod
+      # --favor-state              : favorise le state même si la ref existe localement
+      # --exclude config.materialized:snapshot : pas de snapshots dans la CI
+      # --fail-fast                : arrête au premier échec (feedback rapide)
+      # ----------------------------------------------------------------------
+      - name: dbt build (Slim CI)
+        if: steps.download_manifest.outputs.manifest_exists == 'true'
+        working-directory: ./dbt
+        env:
+          DBT_TARGET: ci
+          SNOWFLAKE_ACCOUNT: ${{ secrets.SNOWFLAKE_ACCOUNT }}
+          SNOWFLAKE_USER: ${{ secrets.SNOWFLAKE_USER }}
+        run: |
+          dbt build \
+            --select state:modified+ \
+            --defer \
+            --favor-state \
+            --state ./prod-manifest \
+            --exclude config.materialized:snapshot \
+            --target ci \
+            --fail-fast
+
+      # ----------------------------------------------------------------------
+      # Fallback : full build si pas de manifest prod (premier déploiement)
+      # ----------------------------------------------------------------------
+      - name: dbt build (full - first deploy fallback)
+        if: steps.download_manifest.outputs.manifest_exists == 'false'
+        working-directory: ./dbt
+        env:
+          DBT_TARGET: ci
+          SNOWFLAKE_ACCOUNT: ${{ secrets.SNOWFLAKE_ACCOUNT }}
+          SNOWFLAKE_USER: ${{ secrets.SNOWFLAKE_USER }}
+        run: |
+          dbt build \
+            --exclude config.materialized:snapshot \
+            --target ci \
+            --fail-fast
+
+      # ----------------------------------------------------------------------
+      # SQLFluff lint (format check)
+      # ----------------------------------------------------------------------
+      - name: SQLFluff lint
+        if: always()  # Run même si build a failed
+        working-directory: ./dbt
+        env:
+          DBT_TARGET: ci
+          SNOWFLAKE_ACCOUNT: ${{ secrets.SNOWFLAKE_ACCOUNT }}
+          SNOWFLAKE_USER: ${{ secrets.SNOWFLAKE_USER }}
+        run: |
+          # Lint seulement les fichiers modifiés (rapide)
+          git diff --name-only origin/${{ github.base_ref }}...HEAD -- '*.sql' | \
+            grep -E '^dbt/' | \
+            xargs -r sqlfluff lint --dialect snowflake --templater dbt || true
+
+      # ----------------------------------------------------------------------
+      # Post résultat en commentaire sur la PR
+      # ----------------------------------------------------------------------
+      - name: Post PR comment with results
+        if: always()
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const { execSync } = require('child_process');
+            const status = '${{ job.status }}';
+            const prNumber = ${{ github.event.pull_request.number }};
+            const sha = '${{ github.sha }}'.substring(0, 7);
+            const schemaName = `DBT_PR_${prNumber}`;
+
+            const emoji = status === 'success' ? '✅' : '❌';
+            const body = `## ${emoji} dbt Slim CI — ${status}
+
+            **PR Schema** : \`MCS_QA_DWH.${schemaName}__*\`
+            **Commit** : \`${sha}\`
+            **Manifest** : ${{ steps.download_manifest.outputs.manifest_exists == 'true' && 'Production manifest used (Slim CI)' || 'No prod manifest, full build' }}
+
+            <details>
+            <summary>📊 Models built in this CI</summary>
+
+            Voir les détails du run pour la liste complète des modèles affectés.
+
+            </details>
+
+            **Schéma sera nettoyé automatiquement à la fermeture de la PR.**`;
+
+            github.rest.issues.createComment({
+              issue_number: prNumber,
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              body: body
+            });

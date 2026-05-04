@@ -1,0 +1,42 @@
+# =============================================================================
+# Python dependencies pour le project Astro
+# =============================================================================
+# Note : la base image astro-runtime inclut déjà Airflow, providers communs, etc.
+# Ce fichier ajoute SEULEMENT les packages spécifiques à notre stack.
+# =============================================================================
+
+# -----------------------------------------------------------------------------
+# Astronomer Cosmos : intégration native dbt → Airflow
+# -----------------------------------------------------------------------------
+# Cosmos parse le manifest.json dbt et génère des TaskGroups Airflow
+# automatiquement. Permet d'avoir 1 task Airflow par modèle dbt avec lineage,
+# logs, retries, et tests.
+# https://astronomer.github.io/astronomer-cosmos/
+#
+# Important : dbt-snowflake n'est PAS installe dans le venv Airflow principal.
+# Il est installe dans /usr/local/airflow/dbt_venv par le Dockerfile, puis
+# Cosmos l'appelle via ExecutionMode.LOCAL + dbt_executable_path. Cela evite les
+# conflits de dependances dbt/Airflow et le backtracking pip pendant le build.
+astronomer-cosmos==1.14.1
+
+# -----------------------------------------------------------------------------
+# AWS providers (S3 ingestion, secrets manager si on en utilise)
+# -----------------------------------------------------------------------------
+apache-airflow-providers-amazon==9.7.0
+
+# -----------------------------------------------------------------------------
+# Snowflake provider (déjà inclus dans astro-runtime mais on le pin)
+# -----------------------------------------------------------------------------
+apache-airflow-providers-snowflake==6.0.0
+
+# -----------------------------------------------------------------------------
+# Slack provider (Phase 8 : alerting)
+# -----------------------------------------------------------------------------
+apache-airflow-providers-slack==8.9.0
+
+# -----------------------------------------------------------------------------
+# Utilities
+# -----------------------------------------------------------------------------
+requests==2.32.3           # Pour fetch les fichiers GitHub raw (open-source-data)
+pendulum==3.1.0            # Timezone handling (déjà inclus mais on le pin)
+cryptography==44.0.3       # Pour parser la clé RSA Snowflake

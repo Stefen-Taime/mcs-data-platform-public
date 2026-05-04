@@ -1,0 +1,88 @@
+# =============================================================================
+# Workflow : Cleanup PR schemas
+# =============================================================================
+# Triggered : PR fermée (mergée OU abandonnée)
+#
+# Drop le schéma DBT_PR_<NUM>__* dans MCS_QA_DWH pour libérer les ressources.
+# =============================================================================
+
+name: Cleanup PR Schema
+
+on:
+  pull_request:
+    types: [closed]
+    branches:
+      - dev
+      - main
+
+permissions:
+  id-token: write
+  contents: read
+
+env:
+  AWS_REGION: us-east-1
+  PYTHON_VERSION: '3.11'
+
+jobs:
+  cleanup:
+    name: Drop PR Schema
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+
+      - name: Install dbt
+        working-directory: ./dbt
+        run: |
+          pip install --upgrade pip
+          pip install -r requirements.txt
+
+      - name: Configure AWS via OIDC
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ secrets.AWS_GITHUB_ACTIONS_ROLE_ARN }}
+          aws-region: ${{ env.AWS_REGION }}
+          role-session-name: dbt-cleanup-pr
+
+      - name: Setup Snowflake RSA key
+        run: |
+          mkdir -p ~/.snowflake
+          echo "${{ secrets.SNOWFLAKE_PRIVATE_KEY }}" > ~/.snowflake/dbt_svc_key.p8
+          chmod 600 ~/.snowflake/dbt_svc_key.p8
+          echo "DBT_SNOWFLAKE_PRIVATE_KEY_PATH=$HOME/.snowflake/dbt_svc_key.p8" >> $GITHUB_ENV
+
+      - name: Prepare dbt profile
+        run: bash scripts/prepare_ci_dbt_profile.sh
+
+      - name: dbt deps
+        working-directory: ./dbt
+        env:
+          SNOWFLAKE_ACCOUNT: ${{ secrets.SNOWFLAKE_ACCOUNT }}
+          SNOWFLAKE_USER: ${{ secrets.SNOWFLAKE_USER }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        run: dbt deps --target ci
+
+      # Drop le schéma DBT_PR_<NUM>__* via macro custom
+      - name: Drop PR schemas
+        working-directory: ./dbt
+        env:
+          SNOWFLAKE_ACCOUNT: ${{ secrets.SNOWFLAKE_ACCOUNT }}
+          SNOWFLAKE_USER: ${{ secrets.SNOWFLAKE_USER }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        run: |
+          dbt run-operation drop_pr_schemas \
+            --target ci \
+            --args "{database: MCS_QA_DWH, pr_number: '${{ github.event.pull_request.number }}'}"
+
+      - name: Cleanup summary
+        if: always()
+        run: |
+          echo "✅ PR ${{ github.event.pull_request.number }} cleanup complete"
+          echo "Schemas dropped: DBT_PR_${{ github.event.pull_request.number }}__*"

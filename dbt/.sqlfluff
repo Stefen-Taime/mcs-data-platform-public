@@ -1,0 +1,55 @@
+[sqlfluff]
+# =============================================================================
+# SQLFluff config pour mcs-data-platform-dbt
+# =============================================================================
+# https://docs.sqlfluff.com/en/stable/configuration.html
+# Profile : dbt + Snowflake
+# =============================================================================
+
+dialect = snowflake
+templater = dbt
+runaway_limit = 10
+max_line_length = 120
+indent_unit = space
+tab_space_size = 4
+exclude_rules = L022, L031, L034
+# L022 : blank line after CTE — disabled, on préfère compact
+# L031 : aliases dans les joins — disabled, parfois plus clair
+# L034 : ordre des colonnes — disabled, on respecte un ordre métier
+
+[sqlfluff:indentation]
+indented_joins = false
+indented_using_on = true
+template_blocks_indent = false
+
+[sqlfluff:templater:dbt]
+project_dir = ./
+
+[sqlfluff:rules:capitalisation.keywords]
+capitalisation_policy = upper
+
+[sqlfluff:rules:capitalisation.identifiers]
+extended_capitalisation_policy = lower
+
+[sqlfluff:rules:capitalisation.functions]
+extended_capitalisation_policy = upper
+
+[sqlfluff:rules:capitalisation.literals]
+capitalisation_policy = upper
+
+[sqlfluff:rules:capitalisation.types]
+extended_capitalisation_policy = upper
+
+[sqlfluff:rules:references.special_chars]
+allow_space_in_identifier = false
+quoted_identifiers_policy = none
+
+[sqlfluff:rules:layout.long_lines]
+ignore_comment_lines = true
+ignore_comment_clauses = true
+
+[sqlfluff:rules:references.consistent]
+single_table_references = consistent
+
+[sqlfluff:rules:aliasing.column]
+aliasing = explicit

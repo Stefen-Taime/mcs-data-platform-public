@@ -1,0 +1,88 @@
+version: 2
+
+# =============================================================================
+# Sources : SNOWFLAKE.ACCOUNT_USAGE
+# =============================================================================
+# Ces views built-in de Snowflake exposent les métadonnées de usage.
+# Latency : ~3h (acceptable pour cost monitoring daily).
+#
+# Doc : https://docs.snowflake.com/en/sql-reference/account-usage
+# Permissions : nécessite GRANT IMPORTED PRIVILEGES ON DATABASE SNOWFLAKE
+#               TO ROLE MCS_DBT_TRANSFORMER (déjà fait en Phase 1B)
+# =============================================================================
+
+sources:
+  - name: snowflake_account_usage
+    database: SNOWFLAKE
+    schema: ACCOUNT_USAGE
+    description: "Built-in Snowflake views for usage / cost monitoring"
+
+    tables:
+      - name: WAREHOUSE_METERING_HISTORY
+        description: "Credits used per warehouse per hour"
+        columns:
+          - name: warehouse_name
+          - name: start_time
+          - name: end_time
+          - name: credits_used
+          - name: credits_used_compute
+          - name: credits_used_cloud_services
+
+      - name: QUERY_HISTORY
+        description: "Detailed query execution history (last 365 days)"
+        columns:
+          - name: query_id
+          - name: query_text
+          - name: user_name
+          - name: warehouse_name
+          - name: execution_time
+          - name: bytes_scanned
+          - name: credits_used_cloud_services
+          - name: start_time
+
+      - name: TABLE_STORAGE_METRICS
+        description: "Storage usage per table per day"
+        columns:
+          - name: table_catalog
+          - name: table_schema
+          - name: table_name
+          - name: active_bytes
+          - name: time_travel_bytes
+          - name: deleted
+
+      - name: DATABASE_STORAGE_USAGE_HISTORY
+        description: "Storage usage per database per day"
+        columns:
+          - name: database_name
+          - name: average_database_bytes
+          - name: average_failsafe_bytes
+          - name: usage_date
+
+
+# =============================================================================
+# Models opérationnels
+# =============================================================================
+models:
+  - name: opr_warehouse_costs_daily
+    description: "Coûts par warehouse, agrégés par jour. Source pour dashboards FinOps."
+    columns:
+      - name: usage_date
+        description: "Date d'usage (UTC)"
+        data_tests:
+          - not_null
+      - name: warehouse_name
+        description: "Nom du warehouse Snowflake (ex: MCS_PROD_DBT_WH)"
+        data_tests:
+          - not_null
+      - name: credits_used
+        description: "Total credits utilisés ce jour-là sur ce warehouse"
+        data_tests:
+          - not_null
+      - name: estimated_cost_usd
+        description: "Estimation USD (en utilisant un taux de $3/credit pour Snowflake Standard)"
+
+  - name: opr_query_costs_top
+    description: "Top 100 queries les plus coûteuses des 30 derniers jours. Pour identifier optims."
+
+  - name: opr_storage_growth_trend
+    description: "Trend de storage par database sur 90 jours. Pour anticiper les coûts."

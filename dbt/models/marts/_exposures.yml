@@ -1,0 +1,96 @@
+version: 2
+
+# =============================================================================
+# Exposures : déclarent les consumers downstream des marts
+# =============================================================================
+# Une exposure n'est PAS un modèle dbt — c'est une déclaration de "qui utilise
+# cette donnée en bout de chaîne". Permet :
+#
+# 1. Lineage complet dans dbt docs (de la source jusqu'au dashboard)
+# 2. Détection d'impact : "si je modifie fct_orders, qui est affecté ?"
+# 3. Documentation centralisée des stakeholders métier
+# =============================================================================
+
+exposures:
+
+  - name: revenue_dashboard
+    label: "Revenue & Sales Dashboard"
+    type: dashboard
+    maturity: medium
+    url: https://app.sigma.com/mcs-edition/workbook/revenue-dashboard
+    description: |
+      Dashboard exécutif des revenus.
+      Tracke MRR, ARR, gross revenue, refund rate, customer LTV.
+
+      Audience : C-suite, VP Sales, VP Finance.
+      Refresh : daily à 7h AM EST.
+
+    depends_on:
+      - ref('fct_orders')
+      - ref('fct_payments')
+      - ref('dim_users')
+      - ref('dim_companies')
+
+    owner:
+      name: Stefen Taime
+      email: stefen.taime@mcsedition.com
+
+    tags: ["finance", "executive"]
+
+  - name: customer_360_dashboard
+    label: "Customer 360 View"
+    type: dashboard
+    maturity: low
+    url: https://app.sigma.com/mcs-edition/workbook/customer-360
+    description: |
+      Vue 360 par customer : profil, historique d'achats, paiements, lifetime value.
+      Audience : Customer Success, Sales Ops.
+
+    depends_on:
+      - ref('dim_users')
+      - ref('dim_companies')
+      - ref('fct_orders')
+      - ref('fct_payments')
+
+    owner:
+      name: Stefen Taime
+      email: stefen.taime@mcsedition.com
+
+    tags: ["customer-success"]
+
+  - name: ml_churn_features
+    label: "Churn Prediction Feature Set"
+    type: ml
+    maturity: low
+    description: |
+      Feature set utilisé par le modèle de prédiction de churn.
+      Update quotidien, consommé par notebooks Snowpark.
+
+    depends_on:
+      - ref('dim_users')
+      - ref('fct_orders')
+      - ref('fct_payments')
+
+    owner:
+      name: Stefen Taime
+      email: stefen.taime@mcsedition.com
+
+    tags: ["ml", "data-science"]
+
+  - name: weekly_finance_report
+    label: "Weekly Finance Report (PDF)"
+    type: notebook
+    maturity: high
+    description: |
+      Rapport hebdomadaire automatisé envoyé tous les lundis matin au CFO.
+      Contient : revenue WoW, breakdown par segment, top customers, top refunds.
+
+    depends_on:
+      - ref('fct_orders')
+      - ref('fct_payments')
+
+    owner:
+      name: Stefen Taime
+      email: stefen.taime@mcsedition.com
+
+    tags: ["finance", "scheduled-report"]

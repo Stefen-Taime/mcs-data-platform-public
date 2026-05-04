@@ -1,0 +1,218 @@
+version: 2
+
+models:
+  # ==========================================================================
+  # dim_users — SCD Type 2
+  # ==========================================================================
+  - name: dim_users
+    description: |
+      Dimension users avec historique SCD Type 2.
+
+      Grain : 1 row = 1 version d'un user (un user peut avoir N versions s'il
+      change d'attributs au fil du temps).
+
+      Pour les requêtes "current" : `WHERE is_current`
+      Pour les requêtes historiques : `WHERE :as_of_date BETWEEN valid_from AND valid_to`
+
+    config:
+      contract:
+        enforced: true
+      meta:
+        owner: data-engineering
+        domain: core
+
+    columns:
+      - name: user_sk
+        description: Surrogate key (PK technique unique par version)
+        data_type: varchar
+        constraints:
+          - type: not_null
+          - type: primary_key
+        data_tests:
+          - unique:
+              config: {severity: error}
+          - not_null:
+              config: {severity: error}
+
+      - name: user_id
+        description: Business key (stable cross-versions)
+        data_type: varchar
+        data_tests:
+          - not_null:
+              config: {severity: error}
+
+      - name: email
+        description: Email du user à cette version
+        data_type: varchar
+
+      - name: first_name
+        data_type: varchar
+      - name: last_name
+        data_type: varchar
+      - name: full_name
+        data_type: varchar
+        description: Concat de first_name + last_name
+
+      - name: gender
+        data_type: varchar
+      - name: phone_number
+        data_type: varchar
+
+      - name: address_street
+        data_type: varchar
+      - name: address_city
+        data_type: varchar
+      - name: address_state
+        data_type: varchar
+      - name: address_zip_code
+        data_type: varchar
+      - name: address_country
+        data_type: varchar
+        description: Pays ISO 3166-1 alpha-2 à cette version
+
+      - name: birth_date
+        data_type: date
+
+      - name: age_at_version
+        data_type: number
+        description: Âge du user au moment de cette version (calculé)
+
+      - name: customer_type
+        data_type: varchar
+        description: B2B ou B2C (current value, pas SCD2)
+        data_tests:
+          - accepted_values:
+              values: ['B2B', 'B2C']
+
+      - name: primary_company_id
+        data_type: varchar
+        description: Company principale (current, pas SCD2)
+      - name: primary_company_name
+        data_type: varchar
+      - name: primary_company_industry
+        data_type: varchar
+      - name: primary_company_size_band
+        data_type: varchar
+
+      - name: registered_at
+        data_type: timestamp_ntz
+        description: Date d'enregistrement initial du user
+
+      - name: valid_from
+        data_type: timestamp_ntz
+        description: Début de validité de cette version
+        data_tests:
+          - not_null:
+              config: {severity: error}
+
+      - name: valid_to
+        data_type: timestamp_ntz
+        description: "Fin de validité (9999-12-31 si version courante)"
+        data_tests:
+          - not_null:
+              config: {severity: error}
+
+      - name: is_current
+        data_type: boolean
+        description: TRUE si cette version est la courante
+        data_tests:
+          - not_null:
+              config: {severity: error}
+
+      - name: row_hash
+        data_type: varchar
+      - name: dbt_updated_at
+        data_type: timestamp_ntz
+      - name: dim_loaded_at
+        data_type: timestamp_ntz
+
+    # Tests métier au niveau modèle
+    data_tests:
+      # Une seule version is_current par user_id
+      - dbt_utils.unique_combination_of_columns:
+          combination_of_columns:
+            - user_id
+            - is_current
+          config:
+            severity: warn
+            where: "is_current"
+
+      # Pas de gaps dans les ranges valid_from/valid_to par user
+      - dbt_utils.expression_is_true:
+          expression: "valid_from < valid_to"
+          config: {severity: error}
+
+  # ==========================================================================
+  # dim_companies — SCD Type 2
+  # ==========================================================================
+  - name: dim_companies
+    description: |
+      Dimension companies avec historique SCD Type 2.
+      Grain : 1 row = 1 version d'une company.
+
+    columns:
+      - name: company_sk
+        description: Surrogate key
+        data_tests:
+          - unique:
+              config: {severity: error}
+          - not_null:
+              config: {severity: error}
+
+      - name: company_id
+        description: Business key
+        data_tests:
+          - not_null:
+              config: {severity: error}
+
+      - name: company_name
+      - name: industry
+      - name: company_size_band
+      - name: website
+      - name: contact_email
+      - name: phone_number
+
+      - name: address_street
+      - name: address_city
+      - name: address_state
+      - name: address_zip_code
+      - name: address_country
+        description: Pays ISO
+
+      - name: annual_revenue
+        description: Revenu annuel en USD
+      - name: founded_year
+      - name: company_age_years
+        description: Calculé depuis founded_year
+      - name: revenue_segment
+        description: "Segmentation business : startup / small / medium / large / enterprise"
+        data_tests:
+          - accepted_values:
+              values: ['startup', 'small', 'medium', 'large', 'enterprise']
+
+      - name: registered_at
+
+      - name: valid_from
+        data_tests:
+          - not_null:
+              config: {severity: error}
+      - name: valid_to
+        data_tests:
+          - not_null:
+              config: {severity: error}
+      - name: is_current
+        data_tests:
+          - not_null
+
+      - name: row_hash
+      - name: dbt_updated_at
+      - name: dim_loaded_at
+
+    data_tests:
+      - dbt_utils.unique_combination_of_columns:
+          combination_of_columns:
+            - company_id
+            - is_current
+          config:
+            severity: warn
+            where: "is_current"

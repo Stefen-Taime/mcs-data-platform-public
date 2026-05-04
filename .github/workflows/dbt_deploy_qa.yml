@@ -1,0 +1,135 @@
+# =============================================================================
+# Workflow : Deploy dbt to QA
+# =============================================================================
+# Triggered : merge sur la branch `dev`
+#
+# Stratégie :
+# 1. Run snapshots d'abord (capture SCD2 changes)
+# 2. dbt build complet sur target QA (pas de slim ici, on rebuild complet)
+# 3. Upload manifest QA pour pré-prod testing si on veut
+# =============================================================================
+
+name: Deploy dbt to QA
+
+on:
+  push:
+    branches:
+      - dev
+    paths:
+      - 'dbt/**'
+      - '.github/workflows/dbt_deploy_qa.yml'
+
+  # Permet le trigger manuel depuis l'UI GitHub
+  workflow_dispatch:
+
+permissions:
+  id-token: write
+  contents: read
+
+concurrency:
+  group: dbt-deploy-qa
+  cancel-in-progress: false  # On serialize les déploiements
+
+env:
+  AWS_REGION: us-east-1
+  PYTHON_VERSION: '3.11'
+  DBT_PROFILES_DIR: ${{ github.workspace }}/dbt
+  DBT_PROJECT_DIR: ${{ github.workspace }}/dbt
+
+jobs:
+  deploy-qa:
+    name: Deploy to QA
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    environment: qa  # Permet d'ajouter des protection rules dans GitHub Settings
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+          cache: 'pip'
+          cache-dependency-path: dbt/requirements.txt
+
+      - name: Install dbt
+        working-directory: ./dbt
+        run: |
+          pip install --upgrade pip
+          pip install -r requirements.txt
+
+      - name: Configure AWS via OIDC
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ secrets.AWS_GITHUB_ACTIONS_ROLE_ARN }}
+          aws-region: ${{ env.AWS_REGION }}
+          role-session-name: dbt-deploy-qa
+
+      - name: Setup Snowflake RSA key
+        run: |
+          mkdir -p ~/.snowflake
+          echo "${{ secrets.SNOWFLAKE_PRIVATE_KEY }}" > ~/.snowflake/dbt_svc_key.p8
+          chmod 600 ~/.snowflake/dbt_svc_key.p8
+          echo "DBT_SNOWFLAKE_PRIVATE_KEY_PATH=$HOME/.snowflake/dbt_svc_key.p8" >> $GITHUB_ENV
+
+      - name: Prepare dbt profile
+        run: bash scripts/prepare_ci_dbt_profile.sh
+
+      - name: dbt deps
+        working-directory: ./dbt
+        env:
+          SNOWFLAKE_ACCOUNT: ${{ secrets.SNOWFLAKE_ACCOUNT }}
+          SNOWFLAKE_USER: ${{ secrets.SNOWFLAKE_USER }}
+        run: dbt deps --target qa
+
+      # Premier deploy : amorce les tables RAW attendues si Airflow n'a pas encore ingest.
+      - name: Bootstrap RAW sources
+        working-directory: ./dbt
+        env:
+          SNOWFLAKE_ACCOUNT: ${{ secrets.SNOWFLAKE_ACCOUNT }}
+          SNOWFLAKE_USER: ${{ secrets.SNOWFLAKE_USER }}
+        run: dbt run-operation bootstrap_raw_sources --target qa
+
+      # Staging d'abord : les snapshots lisent les vues STG via ref().
+      - name: dbt build staging
+        working-directory: ./dbt
+        env:
+          SNOWFLAKE_ACCOUNT: ${{ secrets.SNOWFLAKE_ACCOUNT }}
+          SNOWFLAKE_USER: ${{ secrets.SNOWFLAKE_USER }}
+        run: dbt build --select tag:staging --target qa --fail-fast
+
+      # Snapshots ensuite (capture SCD2 avant les marts)
+      - name: dbt snapshot
+        working-directory: ./dbt
+        env:
+          SNOWFLAKE_ACCOUNT: ${{ secrets.SNOWFLAKE_ACCOUNT }}
+          SNOWFLAKE_USER: ${{ secrets.SNOWFLAKE_USER }}
+        run: dbt snapshot --target qa
+
+      # Build complet hors staging/snapshots (deja traites au-dessus)
+      - name: dbt build
+        working-directory: ./dbt
+        env:
+          SNOWFLAKE_ACCOUNT: ${{ secrets.SNOWFLAKE_ACCOUNT }}
+          SNOWFLAKE_USER: ${{ secrets.SNOWFLAKE_USER }}
+        run: dbt build --exclude tag:staging resource_type:snapshot --target qa --fail-fast
+
+      # Source freshness (vérifie que les sources sont à jour)
+      - name: dbt source freshness
+        working-directory: ./dbt
+        env:
+          SNOWFLAKE_ACCOUNT: ${{ secrets.SNOWFLAKE_ACCOUNT }}
+          SNOWFLAKE_USER: ${{ secrets.SNOWFLAKE_USER }}
+        run: dbt source freshness --target qa
+        continue-on-error: true  # Freshness warnings ne bloquent pas le deploy
+
+      # Upload manifest QA (utile pour des futurs slim CI cross-env)
+      - name: Upload QA manifest
+        working-directory: ./dbt
+        run: |
+          aws s3 cp target/manifest.json \
+            s3://${{ secrets.DBT_ARTIFACTS_BUCKET }}/qa/manifest.json
+          aws s3 cp target/run_results.json \
+            s3://${{ secrets.DBT_ARTIFACTS_BUCKET }}/qa/run_results.json

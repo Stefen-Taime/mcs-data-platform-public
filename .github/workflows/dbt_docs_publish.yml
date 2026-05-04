@@ -1,0 +1,169 @@
+# =============================================================================
+# Workflow : Publish dbt docs to S3 + CloudFront
+# =============================================================================
+# Triggered :
+# - Push sur main (paths: dbt/**)
+# - Cron weekly (Lundi 7h AM EST) — pour avoir la doc à jour avec les last runs
+# - Manuel
+#
+# Stratégie :
+# 1. dbt docs generate (sur target prod, avec connection valide)
+# 2. Sync target/ vers S3 dbt-artifacts/docs/
+# 3. CloudFront invalidation
+# 4. Notify Slack avec le nouveau lien
+# =============================================================================
+
+name: Publish dbt docs
+
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - 'dbt/**'
+      - '.github/workflows/dbt_docs_publish.yml'
+
+  schedule:
+    - cron: '0 12 * * 1'  # Lundi 7h AM EST = 12h UTC
+
+  workflow_dispatch:
+
+permissions:
+  id-token: write
+  contents: read
+
+env:
+  AWS_REGION: us-east-1
+  PYTHON_VERSION: '3.11'
+  DBT_PROFILES_DIR: ${{ github.workspace }}/dbt
+  DBT_PROJECT_DIR: ${{ github.workspace }}/dbt
+
+jobs:
+  publish-docs:
+    name: Generate + Publish dbt docs
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+          cache: 'pip'
+          cache-dependency-path: dbt/requirements.txt
+
+      - name: Install dbt
+        working-directory: ./dbt
+        run: |
+          pip install --upgrade pip
+          pip install -r requirements.txt
+
+      - name: Configure AWS via OIDC
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ secrets.AWS_GITHUB_ACTIONS_ROLE_ARN }}
+          aws-region: ${{ env.AWS_REGION }}
+          role-session-name: dbt-docs-publish
+
+      - name: Setup Snowflake RSA key
+        run: |
+          mkdir -p ~/.snowflake
+          echo "${{ secrets.SNOWFLAKE_PRIVATE_KEY }}" > ~/.snowflake/dbt_svc_key.p8
+          chmod 600 ~/.snowflake/dbt_svc_key.p8
+          echo "DBT_SNOWFLAKE_PRIVATE_KEY_PATH=$HOME/.snowflake/dbt_svc_key.p8" >> $GITHUB_ENV
+
+      - name: Prepare dbt profile
+        run: bash scripts/prepare_ci_dbt_profile.sh
+
+      - name: dbt deps
+        working-directory: ./dbt
+        env:
+          SNOWFLAKE_ACCOUNT: ${{ secrets.SNOWFLAKE_ACCOUNT }}
+          SNOWFLAKE_USER: ${{ secrets.SNOWFLAKE_USER }}
+        run: dbt deps --target prod
+
+      # Generate docs (requires connection valide pour le catalog)
+      - name: dbt docs generate
+        working-directory: ./dbt
+        env:
+          SNOWFLAKE_ACCOUNT: ${{ secrets.SNOWFLAKE_ACCOUNT }}
+          SNOWFLAKE_USER: ${{ secrets.SNOWFLAKE_USER }}
+        run: dbt docs generate --target prod
+
+      # dbt docs génère un site statique dans target/ : index.html, manifest.json,
+      # catalog.json, run_results.json
+      - name: Prepare static site
+        working-directory: ./dbt
+        run: |
+          # Le `dbt docs generate` produit ces fichiers dans target/
+          # On les rassemble dans un dossier propre pour le sync S3
+          mkdir -p docs_site
+
+          # Files essentiels pour le browser
+          cp target/index.html docs_site/
+          cp target/manifest.json docs_site/
+          cp target/catalog.json docs_site/
+          cp target/run_results.json docs_site/ 2>/dev/null || true
+
+          ls -lh docs_site/
+
+      - name: Sync to S3
+        run: |
+          # Sync vers s3://bucket/docs/
+          aws s3 sync dbt/docs_site/ \
+            s3://${{ secrets.DBT_ARTIFACTS_BUCKET }}/docs/ \
+            --delete \
+            --cache-control "public, max-age=300"
+
+          # Pour index.html : pas de cache (toujours fresh)
+          aws s3 cp dbt/docs_site/index.html \
+            s3://${{ secrets.DBT_ARTIFACTS_BUCKET }}/docs/index.html \
+            --content-type "text/html" \
+            --cache-control "no-cache, max-age=0"
+
+      - name: Backup with timestamp
+        run: |
+          TIMESTAMP=$(date -u +"%Y%m%dT%H%M%SZ")
+          aws s3 sync dbt/docs_site/ \
+            s3://${{ secrets.DBT_ARTIFACTS_BUCKET }}/docs/history/${TIMESTAMP}/ \
+            --quiet
+
+      - name: Invalidate CloudFront
+        if: vars.DBT_DOCS_CLOUDFRONT_ID != ''
+        run: |
+          aws cloudfront create-invalidation \
+            --distribution-id ${{ vars.DBT_DOCS_CLOUDFRONT_ID }} \
+            --paths "/*" || echo "CloudFront invalidation failed"
+
+      - name: Notify Slack
+        if: vars.DBT_DOCS_URL != ''
+        env:
+          SLACK_WEBHOOK_URL: ${{ secrets.SLACK_WEBHOOK_URL }}
+          DOCS_URL: ${{ vars.DBT_DOCS_URL }}
+        run: |
+          if [ -z "$SLACK_WEBHOOK_URL" ]; then
+            echo "SLACK_WEBHOOK_URL not configured; skipping Slack notification."
+            exit 0
+          fi
+
+          python3 - <<'PYEOF' > /tmp/payload.json
+          import json, os
+          payload = {
+              "text": "📚 dbt docs updated",
+              "blocks": [
+                  {"type": "section", "text": {"type": "mrkdwn", "text":
+                      "📚 *dbt docs updated*\nLineage and catalog are fresh."}},
+                  {"type": "actions", "elements": [
+                      {"type": "button", "text": {"type": "plain_text", "text": "📖 View docs"},
+                       "url": os.environ["DOCS_URL"], "style": "primary"},
+                  ]},
+              ],
+          }
+          print(json.dumps(payload))
+          PYEOF
+          curl -X POST -H 'Content-Type: application/json' \
+            --data @/tmp/payload.json \
+            "$SLACK_WEBHOOK_URL"

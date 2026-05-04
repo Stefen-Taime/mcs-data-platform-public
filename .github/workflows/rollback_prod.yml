@@ -1,0 +1,267 @@
+# =============================================================================
+# Workflow : Rollback PROD
+# =============================================================================
+# Triggered :
+# - Manuel : workflow_dispatch (operator declenche depuis GitHub UI)
+# - Auto : depuis smoke_tests_post_deploy DAG si 2+ critical fails
+#
+# Stratégie :
+# 1. Identifie le dernier tag stable (le tag PROD précédent)
+# 2. Astro deploy ce tag → rollback Airflow
+# 3. dbt blue-green rollback : SWAP MCS_PROD_DWH ↔ MCS_PROD_DWH_BLUE
+# 4. Restore le manifest dbt précédent depuis S3 history/
+# 5. Notification Slack au CTO
+#
+# Best practice 2026 :
+# - Rollback doit être < 5 min total (RTO target)
+# - Toujours notifier humain (même si auto-triggered)
+# - Inclure "what to check next" dans la notification
+# =============================================================================
+
+name: Rollback PROD
+
+on:
+  workflow_dispatch:
+    inputs:
+      reason:
+        description: "Raison du rollback (sera notifiée Slack + audit log)"
+        required: true
+        type: string
+      auto_triggered:
+        description: "true si déclenché par smoke tests, false sinon"
+        required: false
+        default: 'false'
+        type: string
+      target_tag:
+        description: "Tag à rollback (vide = tag précédent)"
+        required: false
+        type: string
+
+permissions:
+  id-token: write
+  contents: read
+
+# Pas de concurrency : un rollback DOIT pouvoir tourner même si un deploy est en cours
+# (en théorie le deploy va se terminer, puis le rollback annulera ses effets)
+
+env:
+  AWS_REGION: us-east-1
+  PYTHON_VERSION: '3.11'
+
+jobs:
+  identify-rollback-target:
+    name: Identify rollback target
+    runs-on: ubuntu-latest
+    outputs:
+      target_tag: ${{ steps.identify.outputs.target_tag }}
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Identify previous stable tag
+        id: identify
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          INPUT_TAG="${{ github.event.inputs.target_tag }}"
+
+          if [ -n "$INPUT_TAG" ]; then
+            TARGET_TAG="$INPUT_TAG"
+            echo "Using user-specified tag: $TARGET_TAG"
+          else
+            # Récupère les 2 derniers tags semver
+            TAGS=$(git tag -l "v*.*.*" --sort=-v:refname | head -2)
+            CURRENT_TAG=$(echo "$TAGS" | head -1)
+            PREVIOUS_TAG=$(echo "$TAGS" | tail -1)
+
+            if [ -z "$PREVIOUS_TAG" ] || [ "$CURRENT_TAG" = "$PREVIOUS_TAG" ]; then
+              echo "❌ Pas de tag précédent trouvé, impossible de rollback"
+              exit 1
+            fi
+
+            TARGET_TAG="$PREVIOUS_TAG"
+            echo "Current tag : $CURRENT_TAG"
+            echo "Rollback to : $TARGET_TAG"
+          fi
+
+          echo "target_tag=$TARGET_TAG" >> $GITHUB_OUTPUT
+
+  rollback-airflow:
+    name: Rollback Airflow (Astro)
+    needs: identify-rollback-target
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout target tag
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.identify-rollback-target.outputs.target_tag }}
+
+      - name: Install Astro CLI
+        run: curl -sSL install.astronomer.io | sudo bash -s
+
+      - name: Configure AWS via OIDC
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ secrets.AWS_GITHUB_ACTIONS_ROLE_ARN }}
+          aws-region: ${{ env.AWS_REGION }}
+          role-session-name: rollback-prod
+
+      - name: Restore previous dbt manifest from S3 history
+        # On récupère le dernier manifest backup AVANT le deploy fautif
+        run: |
+          mkdir -p dbt/target
+
+          # List all backup manifests, get the SECOND most recent (le dernier "stable")
+          PREVIOUS_MANIFEST=$(aws s3 ls s3://${{ secrets.DBT_ARTIFACTS_BUCKET }}/prod/history/ \
+            | sort -r | sed -n '2p' | awk '{print $4}')
+
+          if [ -z "$PREVIOUS_MANIFEST" ]; then
+            echo "⚠️ Pas de manifest backup trouvé"
+            exit 1
+          fi
+
+          echo "Restoring manifest: $PREVIOUS_MANIFEST"
+          aws s3 cp \
+            "s3://${{ secrets.DBT_ARTIFACTS_BUCKET }}/prod/history/$PREVIOUS_MANIFEST" \
+            "s3://${{ secrets.DBT_ARTIFACTS_BUCKET }}/prod/manifest.json"
+
+          # Download localement aussi pour le sync vers airflow/include/
+          aws s3 cp \
+            "s3://${{ secrets.DBT_ARTIFACTS_BUCKET }}/prod/manifest.json" \
+            dbt/target/manifest.json
+
+      - name: Sync dbt project to airflow include
+        run: |
+          mkdir -p airflow/include/dbt
+          rsync -a --delete \
+            --exclude='target/' \
+            --exclude='dbt_packages/' \
+            --exclude='logs/' \
+            dbt/ airflow/include/dbt/
+
+          # Copy le manifest restauré
+          mkdir -p airflow/include/dbt/target
+          cp dbt/target/manifest.json airflow/include/dbt/target/
+
+      - name: Astro deploy (rollback Airflow)
+        working-directory: ./airflow
+        env:
+          ASTRO_API_TOKEN: ${{ secrets.ASTRO_API_TOKEN_PROD }}
+        run: |
+          astro deploy ${{ secrets.ASTRO_DEPLOYMENT_ID_PROD }} --force \
+            --description "🔄 ROLLBACK to ${{ needs.identify-rollback-target.outputs.target_tag }} | Reason: ${{ github.event.inputs.reason }}"
+
+  rollback-snowflake:
+    name: Rollback Snowflake (blue-green swap back)
+    needs: identify-rollback-target
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+
+      - name: Install dbt
+        working-directory: ./dbt
+        run: |
+          pip install --upgrade pip
+          pip install -r requirements.txt
+
+      - name: Setup Snowflake RSA key
+        run: |
+          mkdir -p ~/.snowflake
+          echo "${{ secrets.SNOWFLAKE_PRIVATE_KEY }}" > ~/.snowflake/dbt_svc_key.p8
+          chmod 600 ~/.snowflake/dbt_svc_key.p8
+          echo "DBT_SNOWFLAKE_PRIVATE_KEY_PATH=$HOME/.snowflake/dbt_svc_key.p8" >> $GITHUB_ENV
+
+      - name: Prepare dbt profile
+        run: bash scripts/prepare_ci_dbt_profile.sh
+
+      - name: dbt deps
+        working-directory: ./dbt
+        env:
+          SNOWFLAKE_ACCOUNT: ${{ secrets.SNOWFLAKE_ACCOUNT }}
+          SNOWFLAKE_USER: ${{ secrets.SNOWFLAKE_USER }}
+        run: dbt deps --target prod
+
+      - name: Run blue-green rollback macro
+        working-directory: ./dbt
+        env:
+          SNOWFLAKE_ACCOUNT: ${{ secrets.SNOWFLAKE_ACCOUNT }}
+          SNOWFLAKE_USER: ${{ secrets.SNOWFLAKE_USER }}
+        run: |
+          # Swap MCS_PROD_DWH ↔ MCS_PROD_DWH_BLUE
+          # Note : ne marche que si la dernière deploy a utilisé blue-green
+          # Sinon le rollback est limité au rollback Airflow seul.
+          dbt run-operation blue_green_rollback \
+            --target prod \
+            --args '{prod_db: MCS_PROD_DWH, blue_db: MCS_PROD_DWH_BLUE}' \
+            || echo "⚠️ Blue-green rollback failed (peut-être pas de blue db) — Airflow rollback only"
+
+  notify:
+    name: Notify rollback complete
+    needs: [identify-rollback-target, rollback-airflow, rollback-snowflake]
+    if: always()
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Send Slack notification
+        env:
+          SLACK_WEBHOOK_URL: ${{ secrets.SLACK_WEBHOOK_URL }}
+          AUTO: ${{ github.event.inputs.auto_triggered }}
+          REASON: ${{ github.event.inputs.reason }}
+          TARGET: ${{ needs.identify-rollback-target.outputs.target_tag }}
+          AIRFLOW_STATUS: ${{ needs.rollback-airflow.result }}
+          SNOWFLAKE_STATUS: ${{ needs.rollback-snowflake.result }}
+          ACTOR: ${{ github.actor }}
+        run: |
+          if [ -z "$SLACK_WEBHOOK_URL" ]; then
+            echo "SLACK_WEBHOOK_URL not configured; skipping Slack notification."
+            exit 0
+          fi
+
+          python3 - <<'PYEOF' > /tmp/payload.json
+          import json, os
+          auto = os.environ.get("AUTO") == "true"
+          header = "🚨 *AUTO-ROLLBACK PROD*" if auto else "🔄 *MANUAL ROLLBACK PROD*"
+          payload = {
+              "text": header,
+              "blocks": [
+                  {"type": "header", "text": {"type": "plain_text", "text": "PROD Rollback Complete"}},
+                  {"type": "section", "fields": [
+                      {"type": "mrkdwn", "text": f"*Target tag:*\n{os.environ['TARGET']}"},
+                      {"type": "mrkdwn", "text": f"*Reason:*\n{os.environ['REASON']}"},
+                      {"type": "mrkdwn", "text": f"*Auto-triggered:*\n{os.environ['AUTO']}"},
+                      {"type": "mrkdwn", "text": f"*Triggered by:*\n{os.environ['ACTOR']}"},
+                  ]},
+                  {"type": "section", "text": {"type": "mrkdwn", "text":
+                      f"*Status:*\n• Airflow: {os.environ['AIRFLOW_STATUS']}\n• Snowflake: {os.environ['SNOWFLAKE_STATUS']}"}},
+                  {"type": "section", "text": {"type": "mrkdwn", "text":
+                      "*What to check next:*\n• Vérifier les marts MCS_PROD_DWH dans Snowsight\n• Re-run smoke tests dans Airflow UI\n• Investiguer la cause du fail (logs du dbt_transform run précédent)"}},
+              ],
+          }
+          print(json.dumps(payload))
+          PYEOF
+
+          curl -X POST -H 'Content-Type: application/json' \
+            --data @/tmp/payload.json \
+            "$SLACK_WEBHOOK_URL"
+
+      - name: Summary
+        run: |
+          echo "=========================================="
+          echo "🔄 ROLLBACK COMPLETE"
+          echo "=========================================="
+          echo "Target tag : ${{ needs.identify-rollback-target.outputs.target_tag }}"
+          echo "Airflow status : ${{ needs.rollback-airflow.result }}"
+          echo "Snowflake status : ${{ needs.rollback-snowflake.result }}"
+          echo "Reason : ${{ github.event.inputs.reason }}"
+          echo "=========================================="

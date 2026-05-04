@@ -1,0 +1,102 @@
+# =============================================================================
+# Terraform
+# =============================================================================
+# State files can expose cloud account metadata and sensitive resource attributes.
+*.tfstate
+*.tfstate.backup
+*.tfstate.*.backup
+
+# Cache + plugins
+.terraform/
+.terraform.lock.hcl
+
+# Exception : on garde le lock file (best practice : commit it)
+!.terraform.lock.hcl
+
+# Plan files (peuvent contenir des secrets)
+*.tfplan
+*.plan
+plan.out
+
+# Variable files (contiennent des secrets)
+terraform.tfvars
+*.auto.tfvars
+
+# Override files
+override.tf
+override.tf.json
+*_override.tf
+*_override.tf.json
+
+# CLI config
+.terraformrc
+terraform.rc
+
+# Crash log files
+crash.log
+crash.*.log
+
+# =============================================================================
+# Secrets et clés
+# =============================================================================
+# Local assistant/tooling state (may contain shell history and exported tokens)
+.claude/
+
+# Clés RSA Snowflake
+scripts/keys/
+*.p8
+*.pub
+*.pem
+!*.pem.example
+
+# AWS credentials
+.aws/
+aws-credentials.json
+
+# Variables d'environnement
+.env
+.env.local
+.env.*.local
+
+# =============================================================================
+# Éditeurs
+# =============================================================================
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+.DS_Store
+Screenshot*.png
+Screenshot*.jpg
+Screenshot*.jpeg
+
+# =============================================================================
+# Python (pour les scripts helpers et dbt plus tard)
+# =============================================================================
+__pycache__/
+*.py[cod]
+*$py.class
+.Python
+.venv/
+venv/
+env/
+.pytest_cache/
+
+# =============================================================================
+# Logs
+# =============================================================================
+*.log
+logs/
+
+# =============================================================================
+# Generated data/dbt artifacts
+# =============================================================================
+dbt/target/
+dbt/dbt_packages/
+dbt/prod-manifest/
+dbt/.user.yml
+
+# Generated before Astro deploy by scripts/prepare_astro_cosmos.sh.
+# The source of truth is dbt/ plus the manifest downloaded by CI.
+airflow/include/dbt/

@@ -1,0 +1,21 @@
+# dbt artifacts
+target/
+dbt_packages/
+logs/
+
+# Profile (peut contenir secrets)
+profiles.yml
+
+# Python venv
+.venv/
+venv/
+__pycache__/
+*.pyc
+
+# Editor
+.vscode/
+.idea/
+.DS_Store
+
+# Manifest cached pour le slim CI
+prod-manifest/

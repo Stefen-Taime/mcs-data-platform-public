@@ -1,0 +1,241 @@
+# =============================================================================
+# Workflow : Auto-create release PR
+# =============================================================================
+# Triggered : nightly cron à 4h AM EST
+#
+# Logique :
+# 1. Check si QA a tourné green pendant les dernières 24h
+# 2. Si oui ET si main est en avance de dev → create PR `main → release/vX.Y.Z`
+# 3. Auto-bump semver basé sur les commits (feat: → minor, fix: → patch)
+# 4. Notification Slack au CTO pour approval
+#
+# Best practice 2026 : promotion gating sur stabilité observée, pas juste sur
+# CI green à un instant T.
+# =============================================================================
+
+name: Auto-create release PR
+
+on:
+  schedule:
+    - cron: '0 9 * * 1-5'  # 4h AM EST = 9h UTC, Lun-Ven seulement (pas weekend)
+
+  workflow_dispatch:
+    inputs:
+      bump:
+        description: "Type de bump : major / minor / patch"
+        required: false
+        default: 'patch'
+        type: choice
+        options:
+          - patch
+          - minor
+          - major
+
+permissions:
+  contents: write
+  pull-requests: write
+
+env:
+  AWS_REGION: us-east-1
+  PYTHON_VERSION: '3.11'
+
+jobs:
+  check-qa-stability:
+    name: Check QA stability over 24h
+    runs-on: ubuntu-latest
+    outputs:
+      qa_stable: ${{ steps.check.outputs.qa_stable }}
+      next_version: ${{ steps.version.outputs.next_version }}
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      # -------------------------------------------------------------------
+      # Check via GitHub API si les workflows QA ont été stable dans les
+      # dernières 24h.
+      # -------------------------------------------------------------------
+      - name: Check QA workflow status (last 24h)
+        id: check
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          # Récupère les runs des 24 dernières heures pour les workflows QA
+          SINCE=$(date -u -d "24 hours ago" +"%Y-%m-%dT%H:%M:%SZ")
+
+          # Workflows QA à check
+          WORKFLOWS=("dbt_deploy_qa.yml" "astro_deploy_qa.yml")
+
+          ALL_STABLE=true
+          for wf in "${WORKFLOWS[@]}"; do
+            # Get conclusion des runs récents pour ce workflow
+            CONCLUSIONS=$(gh run list \
+              --workflow="$wf" \
+              --created=">$SINCE" \
+              --json conclusion \
+              --jq '[.[].conclusion] | unique')
+
+            echo "Workflow $wf conclusions in last 24h: $CONCLUSIONS"
+
+            # On veut tous les runs en success (ou aucun run, ce qui est ok aussi)
+            if echo "$CONCLUSIONS" | grep -q "failure\|cancelled\|timed_out"; then
+              echo "❌ $wf had failures in the last 24h"
+              ALL_STABLE=false
+            fi
+          done
+
+          if [ "$ALL_STABLE" = "true" ]; then
+            echo "qa_stable=true" >> $GITHUB_OUTPUT
+            echo "✅ QA stable over the last 24h"
+          else
+            echo "qa_stable=false" >> $GITHUB_OUTPUT
+            echo "⚠️ QA not stable, skipping auto-PR"
+          fi
+
+      # -------------------------------------------------------------------
+      # Calcule la prochaine version semver
+      # -------------------------------------------------------------------
+      - name: Compute next version
+        id: version
+        if: steps.check.outputs.qa_stable == 'true'
+        run: |
+          # Récupère le dernier tag
+          LAST_TAG=$(git describe --tags --abbrev=0 2>/dev/null || echo "v0.0.0")
+          echo "Last tag: $LAST_TAG"
+
+          # Parse le semver
+          VERSION="${LAST_TAG#v}"
+          IFS='.' read -ra VER_PARTS <<< "$VERSION"
+          MAJOR="${VER_PARTS[0]}"
+          MINOR="${VER_PARTS[1]}"
+          PATCH="${VER_PARTS[2]}"
+
+          # Détermine le bump basé sur les commits depuis le dernier tag
+          BUMP="${{ github.event.inputs.bump }}"
+          if [ -z "$BUMP" ]; then
+            # Auto-détection basée sur conventional commits
+            COMMITS=$(git log "$LAST_TAG"..HEAD --pretty=format:"%s" 2>/dev/null || git log --pretty=format:"%s")
+
+            if echo "$COMMITS" | grep -qE "^(feat|BREAKING CHANGE)"; then
+              if echo "$COMMITS" | grep -q "BREAKING CHANGE"; then
+                BUMP="major"
+              else
+                BUMP="minor"
+              fi
+            else
+              BUMP="patch"
+            fi
+          fi
+
+          echo "Bump type: $BUMP"
+
+          case "$BUMP" in
+            major)
+              MAJOR=$((MAJOR + 1)); MINOR=0; PATCH=0
+              ;;
+            minor)
+              MINOR=$((MINOR + 1)); PATCH=0
+              ;;
+            patch)
+              PATCH=$((PATCH + 1))
+              ;;
+          esac
+
+          NEXT_VERSION="v${MAJOR}.${MINOR}.${PATCH}"
+          echo "Next version: $NEXT_VERSION"
+          echo "next_version=$NEXT_VERSION" >> $GITHUB_OUTPUT
+
+  create-pr:
+    name: Create release PR
+    needs: check-qa-stability
+    if: needs.check-qa-stability.outputs.qa_stable == 'true'
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout main
+        uses: actions/checkout@v4
+        with:
+          ref: main
+          fetch-depth: 0
+          token: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Generate changelog
+        id: changelog
+        run: |
+          LAST_TAG=$(git describe --tags --abbrev=0 2>/dev/null || echo "")
+          NEXT_VERSION="${{ needs.check-qa-stability.outputs.next_version }}"
+
+          # Récupère les commits depuis le dernier tag
+          if [ -n "$LAST_TAG" ]; then
+            CHANGELOG=$(git log "$LAST_TAG"..HEAD --pretty=format:"- %s (%h)" --no-merges)
+          else
+            CHANGELOG=$(git log --pretty=format:"- %s (%h)" --no-merges -20)
+          fi
+
+          # Save dans un fichier temporaire (newlines compliquées en GitHub Actions)
+          echo "$CHANGELOG" > /tmp/changelog.md
+          echo "Changelog saved to /tmp/changelog.md"
+
+      - name: Create release branch and PR body
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          NEXT_VERSION="${{ needs.check-qa-stability.outputs.next_version }}"
+          BRANCH_NAME="release/${NEXT_VERSION}"
+
+          # Check if branch exists déjà (re-run du workflow)
+          if git ls-remote --exit-code --heads origin "$BRANCH_NAME" > /dev/null 2>&1; then
+            echo "Release branch $BRANCH_NAME existe déjà, skip création"
+            exit 0
+          fi
+
+          # Crée la branch
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git checkout -b "$BRANCH_NAME"
+
+          # Build PR body
+          {
+            echo "## 🚀 Release ${NEXT_VERSION}"
+            echo ""
+            echo "**QA stability** : ✅ Verified stable over the last 24h"
+            echo ""
+            echo "### Changelog"
+            echo ""
+            cat /tmp/changelog.md
+            echo ""
+            echo "### Deployment plan"
+            echo ""
+            echo "After this PR is merged, manually create the git tag :"
+            echo ""
+            echo '```bash'
+            echo "git checkout main && git pull"
+            echo "git tag ${NEXT_VERSION}"
+            echo "git push origin ${NEXT_VERSION}"
+            echo '```'
+            echo ""
+            echo "This will trigger \`astro_deploy_prod.yml\` which requires Required Reviewer approval."
+            echo ""
+            echo "### Smoke test plan post-deploy"
+            echo ""
+            echo "- [ ] Freshness check passes"
+            echo "- [ ] Row count drift within ±50%"
+            echo "- [ ] Financial reconciliation passes"
+            echo "- [ ] SCD2 integrity passes"
+            echo ""
+            echo "If 2+ critical smoke tests fail, the rollback workflow will trigger automatically."
+            echo ""
+            echo "---"
+            echo "*Auto-generated by .github/workflows/auto_pr_main_to_release.yml*"
+          } > /tmp/pr_body.md
+
+          git push origin "$BRANCH_NAME"
+
+          gh pr create \
+            --base main \
+            --head "$BRANCH_NAME" \
+            --title "🚀 Release ${NEXT_VERSION}" \
+            --body-file /tmp/pr_body.md \
+            --label "release,auto-generated"

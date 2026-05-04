@@ -1,0 +1,448 @@
+version: 2
+
+models:
+  # ==========================================================================
+  # fct_orders
+  # ==========================================================================
+  - name: fct_orders
+    description: |
+      Fact table des orders. 1 row = 1 order.
+
+      Inclut :
+      - Foreign keys vers dim_users (customer_sk) et dim_companies (company_sk)
+      - Mesures monétaires en cents ET dollars
+      - Aggregations des paiements liés
+      - Status lifecycle calculé
+      - Lead times (days_to_ship, days_to_deliver, days_to_payment)
+
+    config:
+      contract:
+        enforced: false  # Disabled pour POC, enable when stable
+      meta:
+        owner: data-engineering
+        domain: finance
+        critical: true
+
+    columns:
+      - name: order_id
+        description: Business key, PK de la fact
+        data_tests:
+          - unique:
+              config: {severity: error}
+          - not_null:
+              config: {severity: error}
+
+      # FKs SCD2-aware
+      - name: customer_sk
+        description: FK vers dim_users.user_sk (current version)
+        data_tests:
+          - relationships:
+              to: ref('dim_users')
+              field: user_sk
+              config: {severity: warn}
+
+      - name: company_sk
+        description: FK vers dim_companies.company_sk (NULL pour B2C)
+        data_tests:
+          - relationships:
+              to: ref('dim_companies')
+              field: company_sk
+              config:
+                severity: warn
+                where: "company_sk IS NOT NULL"
+
+      # FKs business (debug-friendly)
+      - name: customer_id
+        description: Business key vers user
+        data_tests:
+          - not_null
+      - name: company_id
+        description: Business key vers company (NULL pour B2C)
+
+      # Order attributes
+      - name: product_name
+      - name: product_category
+      - name: product_sku
+      - name: quantity
+        data_tests:
+          - dbt_expectations.expect_column_values_to_be_between:
+              min_value: 1
+              max_value: 10000
+
+      # Mesures monétaires
+      - name: unit_price_cents
+        description: Prix unitaire en cents
+        data_tests:
+          - not_null
+          - dbt_expectations.expect_column_values_to_be_between:
+              min_value: 0
+
+      - name: order_amount_cents
+        description: Montant total de l'order en cents
+
+      - name: unit_price_dollars
+        description: Prix unitaire en dollars (NUMBER 38,2)
+      - name: order_amount_dollars
+        description: Montant total en dollars
+
+      - name: currency_code
+        data_tests:
+          - accepted_values:
+              values: ['USD', 'EUR', 'CAD', 'GBP', 'JPY', 'CHF']
+
+      # Mesures payments
+      - name: payment_attempts
+        description: Nombre total de tentatives de paiement
+      - name: successful_payments
+        description: Nombre de paiements réussis
+      - name: failed_payments
+        description: Nombre de paiements échoués
+      - name: refund_count
+        description: Nombre de refunds émis
+
+      - name: gross_paid_cents
+        description: Montant brut payé (somme des successful)
+      - name: payment_fees_cents
+        description: Frais Stripe totaux
+      - name: net_paid_cents
+        description: Net (gross - fees)
+      - name: total_refunded_cents
+        description: Montant total remboursé
+
+      - name: gross_paid_dollars
+      - name: net_paid_dollars
+      - name: total_refunded_dollars
+
+      - name: payment_methods_used
+        description: Liste des méthodes de paiement utilisées (CSV)
+      - name: is_paid
+        description: TRUE si au moins un payment réussi
+      - name: has_refund
+        description: TRUE si au moins un refund
+
+      # Status
+      - name: order_status
+        description: Status raw de l'order
+        data_tests:
+          - accepted_values:
+              values: ['pending', 'confirmed', 'shipped', 'delivered', 'cancelled', 'refunded']
+
+      - name: order_lifecycle_status
+        description: Status calculé (combine order + payment status)
+        data_tests:
+          - not_null
+          - accepted_values:
+              values: ['cancelled', 'unpaid', 'refunded', 'completed', 'in_progress']
+
+      # Timeline
+      - name: ordered_at
+        data_tests:
+          - not_null
+      - name: order_date
+        description: Date de l'order (pour partitioning et clustering)
+        data_tests:
+          - not_null
+
+      - name: shipped_at
+      - name: delivered_at
+      - name: first_paid_at
+      - name: last_paid_at
+
+      # Lead times
+      - name: days_to_ship
+        data_tests:
+          - dbt_expectations.expect_column_values_to_be_between:
+              min_value: 0
+              max_value: 365
+              config:
+                severity: warn
+                where: "days_to_ship IS NOT NULL"
+
+      - name: days_to_deliver
+      - name: days_to_payment
+
+      # Audit
+      - name: ingested_at
+        data_tests:
+          - not_null
+      - name: loaded_at
+        data_tests:
+          - not_null
+
+    # Tests métier au niveau modèle
+    data_tests:
+      # Cohérence financière critique
+      - dbt_utils.expression_is_true:
+          expression: "gross_paid_cents - payment_fees_cents = net_paid_cents"
+          config: {severity: error}
+
+      # is_paid est cohérent avec successful_payments
+      - dbt_utils.expression_is_true:
+          expression: "(is_paid AND successful_payments > 0) OR (NOT is_paid AND successful_payments = 0)"
+          config: {severity: error}
+
+      # has_refund est cohérent avec refund_count
+      - dbt_utils.expression_is_true:
+          expression: "(has_refund AND refund_count > 0) OR (NOT has_refund AND refund_count = 0)"
+          config: {severity: error}
+
+  # ==========================================================================
+  # fct_payments
+  # ==========================================================================
+  - name: fct_payments
+    description: |
+      Fact table des paiements Stripe. 1 row = 1 payment.
+      Une order peut avoir plusieurs payments (initial + refunds).
+
+      PII : card_last4 N'EST PAS dans cette table.
+      Pour les analyses fraud / chargeback, joindre directement stg_stripe__payments
+      avec un rôle élevé (MCS_PROD_FRAUD_ANALYST si on en crée un).
+
+    config:
+      meta:
+        owner: data-engineering
+        domain: finance
+        contains_pii: false  # PII filtré
+
+    columns:
+      - name: payment_id
+        description: Business key (Stripe charge ID)
+        data_tests:
+          - unique:
+              config: {severity: error}
+          - not_null:
+              config: {severity: error}
+
+      - name: order_id
+        data_tests:
+          - not_null
+          - relationships:
+              to: ref('fct_orders')
+              field: order_id
+              config: {severity: warn}
+
+      - name: customer_id
+      - name: company_id
+      - name: customer_sk
+        data_tests:
+          - relationships:
+              to: ref('dim_users')
+              field: user_sk
+              config: {severity: warn}
+      - name: company_sk
+
+      - name: amount_cents
+        data_tests:
+          - not_null
+      - name: amount_dollars
+      - name: fee_cents
+      - name: fee_dollars
+      - name: net_amount_cents
+      - name: net_amount_dollars
+      - name: refund_amount_cents
+      - name: refund_amount_dollars
+
+      - name: currency_code
+        data_tests:
+          - accepted_values:
+              values: ['USD', 'EUR', 'CAD', 'GBP', 'JPY', 'CHF']
+
+      - name: payment_status
+        data_tests:
+          - accepted_values:
+              values: ['succeeded', 'pending', 'failed', 'refunded', 'partially_refunded']
+
+      - name: payment_method
+      - name: card_brand
+      - name: is_refunded
+      - name: paid_at
+      - name: paid_date
+        description: Date du paiement (clustering)
+      - name: refunded_at
+      - name: days_to_refund
+
+      - name: revenue_classification
+        description: "Classification : revenue / refund / failed_attempt / pending"
+        data_tests:
+          - not_null
+          - accepted_values:
+              values: ['revenue', 'refund', 'failed_attempt', 'pending']
+
+      - name: ingested_at
+      - name: loaded_at
+
+    data_tests:
+      # Cohérence : net = amount - fee pour les payments succeeded
+      - dbt_utils.expression_is_true:
+          expression: "net_amount_cents = amount_cents - fee_cents"
+          config:
+            severity: error
+            where: "payment_status = 'succeeded'"
+
+  # ==========================================================================
+  # mart_customer_orders_summary
+  # ==========================================================================
+  - name: mart_customer_orders_summary
+    description: |
+      Vue "lifetime" agrégée par customer (current version uniquement).
+
+      Inclut :
+      - Volumes : total_orders, paid_orders, cancelled_orders
+      - Revenus : lifetime_revenue_dollars, avg_order_value_dollars
+      - Timeline : first_order_date, last_order_date, active_days_span
+      - Segmentation : customer_status (never_ordered / active / at_risk / churned)
+
+      Source : dim_users (is_current) + fct_orders.
+      Consommé par : dashboards Customer 360, alertes churn.
+
+    config:
+      meta:
+        owner: data-engineering
+        domain: finance
+        critical: false
+
+    columns:
+      - name: customer_sk
+        description: FK vers dim_users.user_sk (current)
+        data_tests:
+          - unique:
+              config: {severity: error}
+          - not_null:
+              config: {severity: error}
+
+      - name: customer_id
+        description: Business key vers user
+        data_tests:
+          - not_null
+
+      - name: full_name
+      - name: email
+      - name: company_id
+      - name: company_name
+      - name: country_code
+      - name: customer_created_at
+
+      - name: total_orders
+        data_tests:
+          - not_null
+          - dbt_expectations.expect_column_values_to_be_between:
+              min_value: 0
+
+      - name: paid_orders
+        data_tests:
+          - not_null
+          - dbt_expectations.expect_column_values_to_be_between:
+              min_value: 0
+
+      - name: cancelled_orders
+        data_tests:
+          - not_null
+
+      - name: lifetime_revenue_dollars
+        description: Somme des net_paid_dollars sur les orders payées
+        data_tests:
+          - not_null
+          - dbt_expectations.expect_column_values_to_be_between:
+              min_value: 0
+
+      - name: avg_order_value_dollars
+        description: AOV calculé sur les orders payées (NULL si jamais payé)
+
+      - name: first_order_date
+      - name: last_order_date
+      - name: active_days_span
+        description: Nombre de jours entre la première et la dernière order
+
+      - name: customer_status
+        description: "Segmentation: never_ordered / active / at_risk / churned"
+        data_tests:
+          - not_null
+          - accepted_values:
+              values: ['never_ordered', 'active', 'at_risk', 'churned']
+
+      - name: loaded_at
+        data_tests:
+          - not_null
+
+    # Tests métier au niveau modèle
+    data_tests:
+      # paid_orders + cancelled_orders ne peut jamais dépasser total_orders
+      - dbt_utils.expression_is_true:
+          expression: "paid_orders + cancelled_orders <= total_orders"
+          config: {severity: error}
+
+      # Si jamais d'order, total_orders = 0 et lifetime_revenue = 0
+      - dbt_utils.expression_is_true:
+          expression: "(customer_status != 'never_ordered') OR (total_orders = 0 AND lifetime_revenue_dollars = 0)"
+          config: {severity: error}
+
+  # ==========================================================================
+  # mart_company_revenue_monthly
+  # ==========================================================================
+  - name: mart_company_revenue_monthly
+    description: |
+      Revenu mensuel agrégé par société (B2B).
+      Grain : 1 row = 1 (company, month).
+
+      Filtre : uniquement orders payées (is_paid = TRUE) avec company_id NOT NULL.
+      Source : fct_orders + dim_companies (is_current).
+      Consommé par : dashboards Finance, suivi MRR par compte B2B.
+
+    config:
+      meta:
+        owner: data-analytics
+        domain: finance
+        critical: false
+
+    columns:
+      - name: company_sk
+        description: FK vers dim_companies.company_sk (current)
+        data_tests:
+          - not_null:
+              config: {severity: error}
+          - relationships:
+              to: ref('dim_companies')
+              field: company_sk
+              config: {severity: warn}
+
+      - name: company_id
+        description: Business key de la société
+        data_tests:
+          - not_null
+
+      - name: company_name
+        description: Nom de la société (snapshot current)
+
+      - name: revenue_month
+        description: Premier jour du mois (DATE_TRUNC month sur order_date)
+        data_tests:
+          - not_null
+
+      - name: paid_orders_count
+        description: Nombre d'orders payées sur le mois
+        data_tests:
+          - not_null
+          - dbt_expectations.expect_column_values_to_be_between:
+              min_value: 1
+
+      - name: net_revenue_dollars
+        description: Somme des net_paid_dollars sur le mois
+        data_tests:
+          - not_null
+          - dbt_expectations.expect_column_values_to_be_between:
+              min_value: 0
+
+      - name: avg_order_value_dollars
+        description: AOV mensuel pour la société
+
+      - name: loaded_at
+        data_tests:
+          - not_null
+
+    # Unicité du grain (company, month)
+    data_tests:
+      - dbt_utils.unique_combination_of_columns:
+          combination_of_columns:
+            - company_id
+            - revenue_month
+          config: {severity: error}

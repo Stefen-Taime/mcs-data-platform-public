@@ -1,0 +1,160 @@
+# =============================================================================
+# Workflow : Deploy Airflow DAGs to PROD
+# =============================================================================
+# Triggered : git tag matching v*.*.* (release semver)
+#
+# Pourquoi un tag plutôt qu'un push sur main ?
+# - Force un release tag explicite (audit trail)
+# - Permet aux Required Reviewers de l'environment "production" d'approuver
+# - Bloque les deploys accidentels (push direct sur main)
+#
+# Workflow type :
+#   git tag v1.2.3 && git push origin v1.2.3
+#   → workflow trigger
+#   → Required Reviewer approve dans GitHub UI
+#   → deploy démarre
+# =============================================================================
+
+name: Deploy Airflow DAGs to PROD
+
+on:
+  push:
+    tags:
+      - 'v*.*.*'
+
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Tag à déployer (ex: v1.2.3). Doit déjà exister."
+        required: true
+
+permissions:
+  id-token: write
+  contents: read
+
+concurrency:
+  group: astro-deploy-prod
+  cancel-in-progress: false  # NEVER cancel a prod deploy
+
+env:
+  PYTHON_VERSION: '3.11'
+
+jobs:
+  test:
+    name: DAG Validity Tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.inputs.tag || github.ref }}
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+
+      - name: Install Astro CLI
+        run: curl -sSL install.astronomer.io | sudo bash -s
+
+      - name: Configure AWS via OIDC
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ secrets.AWS_GITHUB_ACTIONS_ROLE_ARN }}
+          aws-region: us-east-1
+          role-session-name: astro-parse-prod
+
+      - name: Download dbt manifest from S3
+        env:
+          DBT_ARTIFACTS_BUCKET: ${{ secrets.DBT_ARTIFACTS_BUCKET }}
+        run: |
+          bash scripts/download_dbt_manifest_from_s3.sh
+
+      - name: Prepare dbt project for Cosmos
+        run: bash scripts/prepare_astro_cosmos.sh
+
+      - name: Astro dev parse
+        working-directory: ./airflow
+        run: astro dev parse
+
+      - name: Run DAG policy tests
+        working-directory: ./airflow
+        run: |
+          astro dev pytest tests/dags/test_dag_validity.py
+
+  deploy-prod:
+    name: Deploy to PROD (requires approval)
+    runs-on: ubuntu-latest
+    needs: test
+    timeout-minutes: 20
+    environment: production  # ← Required Reviewers configurés ici
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.inputs.tag || github.ref }}
+          fetch-depth: 0
+
+      - name: Install Astro CLI
+        run: curl -sSL install.astronomer.io | sudo bash -s
+
+      - name: Configure AWS via OIDC
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ secrets.AWS_GITHUB_ACTIONS_ROLE_ARN }}
+          aws-region: us-east-1
+          role-session-name: astro-deploy-prod
+
+      - name: Download dbt manifest from S3
+        env:
+          DBT_ARTIFACTS_BUCKET: ${{ secrets.DBT_ARTIFACTS_BUCKET }}
+        run: |
+          bash scripts/download_dbt_manifest_from_s3.sh
+
+      # En PROD on FORCE le full deploy même si seuls les DAGs ont changé.
+      # Plus safe : on rebuild l'image complètement pour catch les changements
+      # de deps qui auraient été manqués en QA.
+      - name: Prepare dbt project for Cosmos
+        run: bash scripts/prepare_astro_cosmos.sh
+
+      - name: Astro deploy (full)
+        working-directory: ./airflow
+        env:
+          ASTRO_API_TOKEN: ${{ secrets.ASTRO_API_TOKEN_PROD }}
+        run: |
+          astro deploy ${{ secrets.ASTRO_DEPLOYMENT_ID_PROD }} --force \
+            --description "Deploy ${{ github.event.inputs.tag || github.ref_name }}"
+
+      - name: Send Slack notification
+        if: always()
+        env:
+          SLACK_WEBHOOK_URL: ${{ secrets.SLACK_WEBHOOK_URL }}
+        run: |
+          if [ -z "$SLACK_WEBHOOK_URL" ]; then
+            echo "SLACK_WEBHOOK_URL not configured; skipping Slack notification."
+            exit 0
+          fi
+
+          TAG="${{ github.event.inputs.tag || github.ref_name }}"
+          SUCCESS="${{ job.status == 'success' }}"
+
+          pip install --quiet requests
+          python3 scripts/slack_notify.py complete \
+            --tag "$TAG" \
+            --env production \
+            --success "$SUCCESS" \
+            || echo "⚠️ Slack notif failed (non-blocking)"
+
+      - name: Deploy summary
+        run: |
+          TAG="${{ github.event.inputs.tag || github.ref_name }}"
+          echo "=========================================="
+          echo "🎯 PROD DEPLOY COMPLETE"
+          echo "=========================================="
+          echo "Tag : $TAG"
+          echo "Deployment ID : ${{ secrets.ASTRO_DEPLOYMENT_ID_PROD }}"
+          echo "Approver : ${{ github.actor }}"
+          echo "=========================================="

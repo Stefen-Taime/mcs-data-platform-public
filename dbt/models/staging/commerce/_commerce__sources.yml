@@ -1,0 +1,44 @@
+version: 2
+
+sources:
+  - name: raw_commerce
+    description: |
+      Transactions e-commerce ingérées depuis open-source-data.
+      Format source : CSV (showcase COPY INTO classique avec schema typé).
+      Use case : transactions de réparations / commandes principales.
+
+    database: "{{ target.database }}"
+    schema: RAW
+
+    loaded_at_field: dt_current_timestamp
+
+    freshness:
+      warn_after: {count: 12, period: hour}    # Plus strict pour les transactions
+      error_after: {count: 24, period: hour}
+
+    tables:
+      - name: COMMERCE
+        identifier: COMMERCE
+        description: Transactions / orders (Iceberg table)
+        tags: ["iceberg", "raw", "transactional"]
+
+        columns:
+          - name: order_id
+            description: Identifiant unique de l'order
+            data_tests:
+              - not_null:
+                  config:
+                    severity: error
+              - unique:
+                  config:
+                    severity: warn
+
+          - name: customer_id
+            description: FK vers user
+            data_tests:
+              - not_null
+
+          - name: dt_current_timestamp
+            description: Timestamp d'ingestion
+            data_tests:
+              - not_null

@@ -1,0 +1,57 @@
+version: 2
+
+# =============================================================================
+# Source : user
+# =============================================================================
+# Tables ingérées depuis github.com/Stefen-Taime/open-source-data
+# Format : JSON
+# Pattern : Iceberg table managed by Snowflake, dans schema RAW
+# =============================================================================
+
+sources:
+  - name: raw_user
+    description: |
+      Données utilisateurs ingérées depuis le repo open-source-data.
+      Format source : JSON (showcase VARIANT + LATERAL FLATTEN).
+
+    database: "{{ target.database }}"
+    schema: RAW
+
+    # Freshness check : alerte si la table n'a pas été mise à jour récemment.
+    # On utilise la colonne dt_current_timestamp injectée par le pipeline d'ingestion.
+    loaded_at_field: dt_current_timestamp
+
+    freshness:
+      warn_after: {count: 24, period: hour}
+      error_after: {count: 48, period: hour}
+      filter: "dt_current_timestamp >= dateadd(day, -7, current_timestamp())"
+
+    tables:
+      - name: USER
+        identifier: USER  # Nom réel dans Snowflake (sensible casse si quoted)
+        description: Master data utilisateurs (Iceberg table)
+
+        # Tags utiles pour les selectors et la documentation
+        tags: ["iceberg", "raw", "user_data"]
+
+        # Tests sur la source elle-même (pas sur les modèles staging)
+        columns:
+          - name: user_id
+            description: Identifiant unique du user (UUID)
+            data_tests:
+              - not_null:
+                  config:
+                    severity: error
+              - unique:
+                  config:
+                    severity: warn
+
+          - name: dt_current_timestamp
+            description: Timestamp d'ingestion (utilisé pour freshness)
+            data_tests:
+              - not_null
+
+          - name: raw
+            description: Payload JSON brut (VARIANT)
+            data_tests:
+              - not_null

@@ -1,0 +1,61 @@
+version: 2
+
+models:
+  - name: stg_company__companies
+    description: Staging des companies (B2B master data) depuis JSON.
+
+    columns:
+      - name: company_id
+        description: UUID company
+        data_tests:
+          - not_null:
+              config: {severity: error}
+          - unique:
+              config: {severity: error}
+
+      - name: company_name
+        description: Nom de la company
+        data_tests:
+          - not_null:
+              config: {severity: warn}
+
+      - name: industry
+        description: Secteur d'activité
+      - name: company_size_band
+        description: "Tranche d'employés : 1-10, 11-50, 51-200, 201-500, 501-1000, 1001-5000, 5001-10000, 10000+"
+      - name: website
+        description: URL site web
+      - name: phone_number
+        description: Téléphone contact
+      - name: contact_email
+        description: Email de contact
+
+      - name: address_street
+      - name: address_city
+      - name: address_state
+      - name: address_zip_code
+      - name: address_country
+        description: Pays (ISO 3166-1 alpha-2)
+
+      - name: annual_revenue
+        description: Revenu annuel en USD
+        data_tests:
+          - dbt_expectations.expect_column_values_to_be_between:
+              min_value: 0
+              max_value: 1000000000000  # 1 trillion USD ceiling
+              config: {severity: warn}
+
+      - name: founded_year
+        description: Année de fondation
+        data_tests:
+          - dbt_expectations.expect_column_values_to_be_between:
+              min_value: 1700
+              max_value: 2026
+              config: {severity: warn}
+
+      - name: registered_at
+        description: Date d'enregistrement chez nous
+      - name: ingested_at
+        description: Timestamp d'ingestion
+      - name: row_hash
+        description: Hash pour SCD2

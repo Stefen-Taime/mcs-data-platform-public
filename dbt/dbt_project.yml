@@ -1,0 +1,153 @@
+# =============================================================================
+# dbt project : mcs-data-platform
+# =============================================================================
+# Configuration centrale du projet dbt.
+#
+# Best practices appliquées (sources : dbt docs officiel + adriennevermorel.com 2026) :
+# - Cascade configs par directory plutôt que par modèle
+# - staging = view (pas de stockage gaspillé)
+# - intermediate = ephemeral (pas matérialisé, juste compilé inline)
+# - marts = table (visibilité de debug, perf BI)
+# - Schemas customs par layer (mappent à LND/RAW/STG/INT/MRT créés par Terraform)
+# =============================================================================
+
+name: 'mcs_data_platform'
+version: '1.0.0'
+config-version: 2
+
+# Profile à utiliser (référence à profiles.yml)
+profile: 'mcs_data_platform'
+
+# Chemins des assets
+model-paths: ["models"]
+analysis-paths: ["analyses"]
+test-paths: ["tests"]
+seed-paths: ["seeds"]
+macro-paths: ["macros"]
+snapshot-paths: ["snapshots"]
+
+# Cleanup target/ et dbt_packages/ avec dbt clean
+clean-targets:
+  - "target"
+  - "dbt_packages"
+  - "logs"
+
+# =============================================================================
+# Variables globales
+# =============================================================================
+vars:
+  # Date de référence pour les tests temporels
+  start_date: '2024-01-01'
+
+  # Active le mode partial parsing pour des dbt run plus rapides
+  # https://docs.getdbt.com/reference/parsing#partial-parsing
+
+# =============================================================================
+# Configuration des modèles par layer
+# =============================================================================
+# Le "+" préfixe les configs (vs les sub-folders sans +).
+# Les configs cascadent : un modèle dans staging/user/ hérite des configs de
+# staging/, qui hérite des configs de mcs_data_platform.
+# =============================================================================
+models:
+  mcs_data_platform:
+    # ----------------------------------------------------------------------
+    # STAGING : 1 vue par table source. Pas de business logic, juste rename/cast.
+    # ----------------------------------------------------------------------
+    staging:
+      +materialized: view
+      +schema: STG
+      # Tags utiles pour les selectors : dbt run --select tag:staging
+      +tags: ["staging"]
+
+    # ----------------------------------------------------------------------
+    # INTERMEDIATE : ephemeral par défaut (pas matérialisé, compilé inline).
+    # Override en table si la requête est lente ou complexe à debugger.
+    # ----------------------------------------------------------------------
+    intermediate:
+      +materialized: ephemeral
+      +schema: INT
+      +tags: ["intermediate"]
+
+      # Sub-folders par domaine
+      orders:
+        +tags: ["orders", "intermediate"]
+      customers:
+        +tags: ["customers", "intermediate"]
+
+    # ----------------------------------------------------------------------
+    # MARTS : tables persistées. Sub-folders par domaine (core, finance...).
+    # Les marts sont les seuls modèles consommés par les outils BI / dbt Semantic.
+    # ----------------------------------------------------------------------
+    marts:
+      +materialized: table
+      +schema: MRT
+      +tags: ["marts"]
+
+      # Config par sub-folder
+      core:
+        +tags: ["core", "marts"]
+      finance:
+        +tags: ["finance", "marts"]
+
+    # ----------------------------------------------------------------------
+    # OPERATIONAL : FinOps + monitoring (SNOWFLAKE.ACCOUNT_USAGE)
+    # Schema dédié : OPR
+    # ----------------------------------------------------------------------
+    operational:
+      +materialized: table
+      +schema: OPR
+      +tags: ["operational", "finops"]
+
+  # =============================================================================
+  # Elementary : data observability
+  # =============================================================================
+  # Le package Elementary collecte les artifacts dbt (run_results, manifest)
+  # et les anomaly tests dans une schema dédiée.
+  #
+  # Setup : automatique via on-run-end hook (`upload_dbt_artifacts`).
+  # Schema : ELEMENTARY (préfixé par target via generate_schema_name).
+  # =============================================================================
+  elementary:
+    +schema: ELEMENTARY
+    +tags: ["elementary", "observability"]
+
+# =============================================================================
+# Configuration des seeds
+# =============================================================================
+seeds:
+  mcs_data_platform:
+    +schema: STG
+    +tags: ["seed"]
+
+# =============================================================================
+# Configuration des snapshots (SCD Type 2)
+# =============================================================================
+snapshots:
+  mcs_data_platform:
+    +target_schema: SNAPSHOTS
+    +tags: ["snapshot"]
+
+# =============================================================================
+# Hooks : exécutés à chaque run
+# =============================================================================
+on-run-start:
+  - "{{ log('Starting dbt run on target ' ~ target.name ~ ' in database ' ~ target.database, info=True) }}"
+
+on-run-end:
+  # Grant access aux marts au rôle BI à la fin de chaque run prod
+  - "{% if target.name == 'prod' %}{{ grant_select_on_marts_to_bi_reader() }}{% endif %}"
+
+  # Elementary : upload des artifacts dbt (run_results, manifest, sources)
+  # vers la schema ELEMENTARY pour l'observability dashboard.
+  - "{{ elementary.upload_dbt_artifacts() }}"
+
+  # Elementary : upload des invocations (1 row par run dbt avec metadata)
+  - "{{ elementary.upload_dbt_invocation() }}"
+
+# =============================================================================
+# Tests
+# =============================================================================
+tests:
+  +severity: warn  # Default warning. Override en error sur les PKs.
+  +store_failures: true  # Persiste les rows en échec dans une table dédiée

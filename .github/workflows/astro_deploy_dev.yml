@@ -1,0 +1,126 @@
+# =============================================================================
+# Workflow : Deploy Astro DAGs to DEV
+# =============================================================================
+# Triggered : push sur la branch `dev` (sur changements dans airflow/)
+#
+# Stratégie :
+# - Toujours faire un full image deploy.
+# - Les DAGs importent airflow/include/* et Cosmos; un deploy --dags ne peut
+#   pas corriger une image où ces fichiers ou dépendances manquent.
+# =============================================================================
+
+name: Deploy Airflow DAGs to DEV
+
+on:
+  push:
+    branches:
+      - dev
+    paths:
+      - 'airflow/**'
+      - 'dbt/**'  # Trigger aussi si dbt change (Cosmos consomme le manifest)
+      - '.github/workflows/astro_deploy_dev.yml'
+
+  workflow_dispatch:
+
+permissions:
+  id-token: write   # Required for AWS OIDC auth (download manifest from S3)
+  contents: read
+
+concurrency:
+  group: astro-deploy-dev
+  cancel-in-progress: true
+
+env:
+  PYTHON_VERSION: '3.11'
+
+jobs:
+  test:
+    name: DAG Validity Tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+
+      - name: Install Astro CLI
+        run: |
+          curl -sSL install.astronomer.io | sudo bash -s
+
+      - name: Configure AWS via OIDC (pour télécharger le manifest dbt depuis S3)
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ secrets.AWS_GITHUB_ACTIONS_ROLE_ARN }}
+          aws-region: us-east-1
+          role-session-name: astro-parse-dev
+
+      - name: Download dbt manifest.json from S3 (for Cosmos LoadMode.DBT_MANIFEST)
+        env:
+          DBT_ARTIFACTS_BUCKET: ${{ secrets.DBT_ARTIFACTS_BUCKET }}
+        run: |
+          bash scripts/download_dbt_manifest_from_s3.sh
+
+      - name: Prepare dbt project for Cosmos
+        run: bash scripts/prepare_astro_cosmos.sh
+
+      - name: Astro dev parse (validate DAGs)
+        working-directory: ./airflow
+        run: |
+          astro dev parse
+
+      - name: Run DAG policy tests
+        working-directory: ./airflow
+        run: |
+          astro dev pytest tests/dags/test_dag_validity.py
+
+  deploy-dev:
+    name: Deploy to DEV
+    runs-on: ubuntu-latest
+    needs: test
+    timeout-minutes: 15
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install Astro CLI
+        run: |
+          curl -sSL install.astronomer.io | sudo bash -s
+
+      - name: Configure AWS via OIDC (pour télécharger le manifest dbt depuis S3)
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ secrets.AWS_GITHUB_ACTIONS_ROLE_ARN }}
+          aws-region: us-east-1
+          role-session-name: astro-deploy-dev
+
+      - name: Download dbt manifest.json from S3 (for Cosmos LoadMode.DBT_MANIFEST)
+        # Le manifest est généré + uploadé par dbt_deploy_prod.yml (Phase 4).
+        # Cosmos parse 10x plus vite avec un manifest pré-généré (vs dbt ls).
+        # Si pas de manifest (premier deploy), Cosmos fallback sur dbt ls.
+        env:
+          DBT_ARTIFACTS_BUCKET: ${{ secrets.DBT_ARTIFACTS_BUCKET }}
+        run: |
+          bash scripts/download_dbt_manifest_from_s3.sh
+
+      - name: Prepare dbt project for Cosmos
+        # Cosmos a besoin du dbt project complet + manifest pré-généré.
+        run: bash scripts/prepare_astro_cosmos.sh
+
+      - name: Astro deploy (full image build)
+        working-directory: ./airflow
+        env:
+          ASTRO_API_TOKEN: ${{ secrets.ASTRO_API_TOKEN_DEV }}
+        run: |
+          astro deploy ${{ secrets.ASTRO_DEPLOYMENT_ID_DEV }} --force
+
+      - name: Deploy summary
+        run: |
+          echo "✅ DEV deploy complete"
+          echo "Deploy type: full image"
+          echo "Deployment ID: ${{ secrets.ASTRO_DEPLOYMENT_ID_DEV }}"

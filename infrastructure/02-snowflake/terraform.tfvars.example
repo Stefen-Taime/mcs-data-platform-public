@@ -1,0 +1,58 @@
+# Copie en terraform.tfvars et remplis. NE JAMAIS commit terraform.tfvars.
+
+# -----------------------------------------------------------------------------
+# Snowflake account info
+# -----------------------------------------------------------------------------
+# Pour récupérer ces valeurs, connecte-toi à Snowsight et regarde l'URL :
+# https://<organization_name>-<account_name>.snowflakecomputing.com
+# Ou exécute en SQL :
+#   SELECT CURRENT_ORGANIZATION_NAME(), CURRENT_ACCOUNT_NAME();
+snowflake_organization_name = "your-org-name"
+snowflake_account_name      = "your-account-name"
+
+# Service user Terraform créé via scripts/01-snowflake-bootstrap-user.sql
+snowflake_terraform_user             = "MCS_TERRAFORM_SVC"
+snowflake_terraform_private_key_path = "../../scripts/keys/terraform_svc_key.p8"
+
+aws_region = "us-east-1"
+
+# -----------------------------------------------------------------------------
+# External ID — DOIT MATCHER 01-aws/terraform.tfvars
+# -----------------------------------------------------------------------------
+snowflake_external_id = "REPLACE_WITH_SAME_VALUE_AS_01_AWS"
+
+# -----------------------------------------------------------------------------
+# Cost guardrails (resource monitors)
+# -----------------------------------------------------------------------------
+# 1 credit ≈ $2-4 selon edition (Standard / Enterprise / Business Critical)
+# Pour POC : ~$100-200/mois total est raisonnable
+dev_credit_quota  = 50
+qa_credit_quota   = 30
+prod_credit_quota = 200
+
+# Liste de users Snowflake à notifier quand un seuil est atteint
+notify_users = ["STAIME"]
+
+# -----------------------------------------------------------------------------
+# Service users RSA public keys
+# -----------------------------------------------------------------------------
+# Récupère le contenu en exécutant :
+#   grep -v "^-----" scripts/keys/dbt_svc_key.pub | tr -d '\n'
+#   grep -v "^-----" scripts/keys/airflow_svc_key.pub | tr -d '\n'
+#
+# Note : pour la lisibilité du tfvars, tu peux aussi mettre la clé multi-lignes
+# avec EOT, mais utilise heredoc syntax HCL (<<-EOT ... EOT).
+dbt_svc_rsa_public_key     = "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIB...REPLACE_ME...IDAQAB"
+airflow_svc_rsa_public_key = "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIB...REPLACE_ME...IDAQAB"
+
+# -----------------------------------------------------------------------------
+# Human user (toi)
+# -----------------------------------------------------------------------------
+human_user_name             = "STAIME"
+human_user_login            = "stefen.taime"
+human_user_email            = "stefen.taime@example.com"
+human_user_display_name     = "Stefen Taime"
+
+# Password temporaire (sera changé à la 1ère connexion + MFA mandatory)
+# Génère avec : openssl rand -base64 24
+human_user_initial_password = "REPLACE_WITH_RANDOM_PASSWORD_MIN_12_CHARS"

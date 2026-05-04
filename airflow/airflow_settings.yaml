@@ -1,0 +1,72 @@
+# =============================================================================
+# Airflow Settings (LOCAL development only)
+# =============================================================================
+# Ce fichier est consommé par `astro dev start` pour pré-charger les connections
+# et variables Airflow dans le metastore local.
+#
+# IMPORTANT : ne PAS commit avec des secrets réels — utiliser des placeholders
+# et override en local via .env ou variables shell.
+#
+# https://www.astronomer.io/docs/astro/cli/configure-airflow-connections
+# =============================================================================
+
+airflow:
+  connections:
+    # ----------------------------------------------------------------------
+    # Snowflake : utilisé par tous les DAGs et Cosmos
+    # ----------------------------------------------------------------------
+    - conn_id: snowflake_default
+      conn_type: snowflake
+      conn_host: ${SNOWFLAKE_ACCOUNT}.snowflakecomputing.com
+      conn_login: ${SNOWFLAKE_USER}
+      conn_schema: PUBLIC
+      conn_extra:
+        account: ${SNOWFLAKE_ACCOUNT}
+        warehouse: MCS_DEV_INGEST_WH
+        database: MCS_DEV_DWH
+        role: MCS_AIRFLOW_OPERATOR
+        authenticator: snowflake_jwt
+        # En local : path vers la clé. En prod : SNOWFLAKE_PRIVATE_KEY_B64 env var décodée à runtime.
+        private_key_file: /usr/local/airflow/include/keys/airflow_svc_key.p8
+
+    # ----------------------------------------------------------------------
+    # AWS : pour fetch des fichiers depuis S3 (Phase 6+)
+    # ----------------------------------------------------------------------
+    - conn_id: aws_default
+      conn_type: aws
+      conn_extra:
+        region_name: us-east-1
+        # En local : credentials via aws configure ($HOME/.aws monté dans le container)
+        # En prod : Workload Identity (cf. astro_deployment.desired_workload_identity)
+
+    # ----------------------------------------------------------------------
+    # Slack : alerting Phase 8
+    # ----------------------------------------------------------------------
+    - conn_id: slack_default
+      conn_type: slack
+      conn_password: ${SLACK_WEBHOOK_TOKEN}
+
+  variables:
+    # ----------------------------------------------------------------------
+    # Vars partagées entre DAGs
+    # ----------------------------------------------------------------------
+    - variable_name: dbt_target
+      variable_value: dev
+
+    - variable_name: dbt_project_dir
+      variable_value: /usr/local/airflow/include/dbt
+
+    - variable_name: github_open_source_data_base_url
+      variable_value: https://raw.githubusercontent.com/Stefen-Taime/open-source-data/main
+
+    - variable_name: s3_landing_bucket
+      variable_value: mcs-poc-landing-zone-us-east-1
+
+    - variable_name: snowflake_database
+      variable_value: MCS_DEV_DWH
+
+    - variable_name: snowflake_warehouse_ingest
+      variable_value: MCS_DEV_INGEST_WH
+
+    - variable_name: snowflake_warehouse_dbt
+      variable_value: MCS_DEV_DBT_WH
