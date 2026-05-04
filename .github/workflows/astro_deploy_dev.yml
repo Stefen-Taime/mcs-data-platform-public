@@ -53,7 +53,7 @@ jobs:
           curl -sSL install.astronomer.io | sudo bash -s
 
       - name: Configure AWS via OIDC (pour télécharger le manifest dbt depuis S3)
-        uses: aws-actions/configure-aws-credentials@v4
+        uses: aws-actions/configure-aws-credentials@v6
         with:
           role-to-assume: ${{ secrets.AWS_GITHUB_ACTIONS_ROLE_ARN }}
           aws-region: us-east-1
@@ -93,7 +93,7 @@ jobs:
           curl -sSL install.astronomer.io | sudo bash -s
 
       - name: Configure AWS via OIDC (pour télécharger le manifest dbt depuis S3)
-        uses: aws-actions/configure-aws-credentials@v4
+        uses: aws-actions/configure-aws-credentials@v6
         with:
           role-to-assume: ${{ secrets.AWS_GITHUB_ACTIONS_ROLE_ARN }}
           aws-region: us-east-1
