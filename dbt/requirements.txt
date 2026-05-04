@@ -23,4 +23,4 @@ yamllint>=1.35.0
 pre-commit>=3.7.0
 
 # Cryptography (pour la lecture des clés RSA)
-cryptography>=42.0.0
+cryptography>=47.0.0
